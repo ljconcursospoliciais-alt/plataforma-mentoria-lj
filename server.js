@@ -1,0 +1,250 @@
+// Plataforma da Mentoria LJ — versão web independente (sem Muse)
+// Node.js puro, zero dependências. Rode: node server.js
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const PORT = process.env.PORT || 3000;
+const MENTOR_PASSWORD = process.env.MENTOR_PASSWORD || 'lj-mentor-2027';
+const ROOT = __dirname;
+const DB_FILE = path.join(ROOT, 'data', 'db.json');
+const UPLOADS = path.join(ROOT, 'uploads');
+fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
+fs.mkdirSync(UPLOADS, { recursive: true });
+
+function seed() {
+  return {
+    mentorias: [
+      { id: id(), name: 'Mentoria GCM Imperatriz', exam: 'GCM Imperatriz/MA', banca: 'FSADU', examDate: '2027-04-04' },
+      { id: id(), name: 'Mentoria PPPE', exam: 'Polícia Penal de Pernambuco', banca: 'Cebraspe', examDate: '2027-03-21' },
+    ],
+    students: [], subjects: [], exams: [], attempts: [],
+  };
+}
+function id() { return crypto.randomBytes(8).toString('hex'); }
+let db;
+try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); }
+catch { db = seed(); save(); }
+function save() { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
+
+// --- Segurança: códigos de aluno com hash scrypt + salt ---
+function hashCode(code) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const hash = crypto.scryptSync(String(code), salt, 64).toString('hex');
+  return { salt, hash };
+}
+function checkCode(code, salt, hash) {
+  const h = crypto.scryptSync(String(code), salt, 64);
+  return crypto.timingSafeEqual(h, Buffer.from(hash, 'hex'));
+}
+const sessions = new Map(); // token -> {role, studentId}
+function newSession(data) { const t = crypto.randomBytes(32).toString('hex'); sessions.set(t, data); return t; }
+function sessionOf(req) {
+  const m = (req.headers.cookie || '').match(/lj_session=([a-f0-9]+)/);
+  return m ? sessions.get(m[1]) : null;
+}
+function cookie(res, token) {
+  res.setHeader('Set-Cookie', `lj_session=${token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=${60 * 60 * 24 * 30}`);
+}
+function send(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+  res.end(body);
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const chunks = [];
+    req.on('data', c => { size += c.length; if (size > 30 * 1024 * 1024) { reject(new Error('Arquivo muito grande (máx. 30 MB).')); req.destroy(); } chunks.push(c); });
+    req.on('end', () => { try { resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {}); } catch { resolve({}); } });
+    req.on('error', reject);
+  });
+}
+const mentorOnly = (req, res) => { const s = sessionOf(req); if (!s || s.role !== 'mentor') { send(res, 401, { error: 'Acesso do mentor necessário.' }); return null; } return s; };
+const studentOnly = (req, res) => { const s = sessionOf(req); if (!s || s.role !== 'student') { send(res, 401, { error: 'Entre com seu código de acesso.' }); return null; } return s; };
+const publicStudent = s => ({ id: s.id, name: s.name, mentoriaId: s.mentoriaId, active: s.active !== false, hasCode: !!s.codeHash });
+const examForStudent = e => ({
+  id: e.id, title: e.title, mentoriaId: e.mentoriaId, totalQuestions: e.totalQuestions,
+  alternatives: e.alternatives, minutes: e.minutes, keyReleased: !!e.keyReleased,
+  materials: (e.materials || []).map(m => ({ id: m.id, kind: m.kind, name: m.name })),
+  // NUNCA enviar letra correta nem comentário antes da entrega:
+  questions: (e.questions || []).map(q => ({ id: q.id, subject: q.subject, statement: q.statement, options: q.options })),
+});
+function scoreAttempt(student, exam, type, answers) {
+  // answers: [{n, letter, confidence}] gabarito | [{questionId, letter, confidence}] plataforma
+  let items = [];
+  if (type === 'gabarito') {
+    items = (exam.key || []).map(k => {
+      const a = answers.find(x => Number(x.n) === k.n) || {};
+      return { n: k.n, subject: k.subject || 'Geral', correct: k.correct, letter: (a.letter || '').toUpperCase(), confidence: a.confidence || 'duvida' };
+    });
+  } else {
+    items = (exam.questions || []).map((q, i) => {
+      const a = answers.find(x => x.questionId === q.id) || {};
+      return { n: i + 1, subject: q.subject || 'Geral', correct: q.correct, explanation: q.explanation || '', letter: (a.letter || '').toUpperCase(), confidence: a.confidence || 'duvida' };
+    });
+  }
+  const bySubject = {};
+  let hits = 0;
+  for (const it of items) {
+    it.hit = it.letter !== '' && it.letter === it.correct;
+    if (it.hit) hits++;
+    bySubject[it.subject] = bySubject[it.subject] || { total: 0, hits: 0 };
+    bySubject[it.subject].total++; if (it.hit) bySubject[it.subject].hits++;
+  }
+  const attempt = { id: id(), studentId: student.id, examId: exam.id, examTitle: exam.title, type, items, hits, total: items.length, bySubject, createdAt: new Date().toISOString() };
+  db.attempts.push(attempt); save();
+  return attempt;
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  const p = url.pathname;
+  try {
+    // ---------- arquivos estáticos ----------
+    if (req.method === 'GET' && (p === '/' || p === '/app.js' || p === '/style.css')) {
+      const file = p === '/' ? 'index.html' : p.slice(1);
+      const type = file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html';
+      res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' });
+      return res.end(fs.readFileSync(path.join(ROOT, 'public', file)));
+    }
+    // ---------- login ----------
+    if (p === '/api/mentor/login' && req.method === 'POST') {
+      const { password } = await readBody(req);
+      if (password !== MENTOR_PASSWORD) return send(res, 401, { error: 'Senha do mentor incorreta.' });
+      cookie(res, newSession({ role: 'mentor' })); return send(res, 200, { ok: true });
+    }
+    if (p === '/api/student/login' && req.method === 'POST') {
+      const { code } = await readBody(req);
+      const st = db.students.find(s => s.active !== false && s.codeHash && checkCode(code || '', s.codeSalt, s.codeHash));
+      if (!st) return send(res, 401, { error: 'Código inválido. Confira com o mentor.' });
+      cookie(res, newSession({ role: 'student', studentId: st.id }));
+      return send(res, 200, { ok: true, name: st.name });
+    }
+    if (p === '/api/logout' && req.method === 'POST') {
+      const m = (req.headers.cookie || '').match(/lj_session=([a-f0-9]+)/);
+      if (m) sessions.delete(m[1]);
+      res.setHeader('Set-Cookie', 'lj_session=; HttpOnly; Path=/; Max-Age=0');
+      return send(res, 200, { ok: true });
+    }
+    if (p === '/api/me' && req.method === 'GET') {
+      const s = sessionOf(req);
+      if (!s) return send(res, 200, { role: null });
+      if (s.role === 'mentor') return send(res, 200, { role: 'mentor' });
+      const st = db.students.find(x => x.id === s.studentId);
+      return send(res, 200, { role: 'student', name: st ? st.name : '' });
+    }
+    // ---------- mentor ----------
+    if (p === '/api/mentor/state' && req.method === 'GET') {
+      if (!mentorOnly(req, res)) return;
+      return send(res, 200, {
+        mentorias: db.mentorias, subjects: db.subjects,
+        students: db.students.map(publicStudent), exams: db.exams,
+        attempts: db.attempts.map(a => ({ id: a.id, studentId: a.studentId, examTitle: a.examTitle, hits: a.hits, total: a.total, bySubject: a.bySubject, createdAt: a.createdAt })),
+      });
+    }
+    if (p === '/api/mentor/mentorias' && req.method === 'POST') {
+      if (!mentorOnly(req, res)) return;
+      const b = await readBody(req);
+      const m = { id: id(), name: b.name, exam: b.exam || '', banca: b.banca || '', examDate: b.examDate || '' };
+      db.mentorias.push(m); save(); return send(res, 200, m);
+    }
+    if (p === '/api/mentor/subjects' && req.method === 'POST') {
+      if (!mentorOnly(req, res)) return;
+      const b = await readBody(req);
+      const s = { id: id(), name: b.name, mentoriaId: b.mentoriaId || null };
+      db.subjects.push(s); save(); return send(res, 200, s);
+    }
+    if (p === '/api/mentor/students' && req.method === 'POST') {
+      if (!mentorOnly(req, res)) return;
+      const b = await readBody(req);
+      const code = 'LJ-' + crypto.randomBytes(4).toString('hex').toUpperCase();
+      const { salt, hash } = hashCode(code);
+      const st = { id: id(), name: b.name, mentoriaId: b.mentoriaId, codeSalt: salt, codeHash: hash, active: true };
+      db.students.push(st); save();
+      return send(res, 200, { student: publicStudent(st), code }); // código mostrado uma única vez
+    }
+    const codeMatch = p.match(/^\/api\/mentor\/students\/([a-f0-9]+)\/(new-code|revoke)$/);
+    if (codeMatch && req.method === 'POST') {
+      if (!mentorOnly(req, res)) return;
+      const st = db.students.find(s => s.id === codeMatch[1]);
+      if (!st) return send(res, 404, { error: 'Aluno não encontrado.' });
+      if (codeMatch[2] === 'revoke') { st.active = false; st.codeHash = null; save(); return send(res, 200, { ok: true }); }
+      const code = 'LJ-' + crypto.randomBytes(4).toString('hex').toUpperCase();
+      const { salt, hash } = hashCode(code);
+      st.codeSalt = salt; st.codeHash = hash; st.active = true; save();
+      return send(res, 200, { code });
+    }
+    if (p === '/api/mentor/exams' && req.method === 'POST') {
+      if (!mentorOnly(req, res)) return;
+      const b = await readBody(req);
+      const e = {
+        id: id(), title: b.title, mentoriaId: b.mentoriaId || null,
+        totalQuestions: Number(b.totalQuestions) || 60, alternatives: b.alternatives === 'ABCD' ? 'ABCD' : 'ABCDE',
+        minutes: Number(b.minutes) || 240, materials: [], questions: [], key: [], keyReleased: false,
+      };
+      db.exams.push(e); save(); return send(res, 200, e);
+    }
+    const examMatch = p.match(/^\/api\/mentor\/exams\/([a-f0-9]+)\/(key|questions|materials)$/);
+    if (examMatch && req.method === 'POST') {
+      if (!mentorOnly(req, res)) return;
+      const e = db.exams.find(x => x.id === examMatch[1]);
+      if (!e) return send(res, 404, { error: 'Simulado não encontrado.' });
+      const b = await readBody(req);
+      if (examMatch[2] === 'key') {
+        // b.key: [{n, correct, subject}] — gabarito oficial cadastrado uma vez
+        e.key = (b.key || []).map(k => ({ n: Number(k.n), correct: String(k.correct).toUpperCase(), subject: k.subject || 'Geral' }));
+        e.totalQuestions = e.key.length || e.totalQuestions;
+        e.keyReleased = true;
+      } else if (examMatch[2] === 'questions') {
+        e.questions = (b.questions || []).map(q => ({ id: id(), subject: q.subject || 'Geral', statement: q.statement, options: q.options, correct: String(q.correct).toUpperCase(), explanation: q.explanation || '' }));
+      } else {
+        // material em PDF: {kind: prova|folha|discursiva|material, name, base64}
+        const safe = (b.name || 'material.pdf').replace(/[^\w.\- ]/g, '_');
+        const file = id() + '-' + safe;
+        fs.writeFileSync(path.join(UPLOADS, file), Buffer.from(b.base64 || '', 'base64'));
+        e.materials.push({ id: id(), kind: b.kind || 'material', name: safe, file });
+      }
+      save(); return send(res, 200, e);
+    }
+    // ---------- aluno ----------
+    if (p === '/api/student/state' && req.method === 'GET') {
+      const s = studentOnly(req, res); if (!s) return;
+      const st = db.students.find(x => x.id === s.studentId);
+      const exams = db.exams.filter(e => !e.mentoriaId || e.mentoriaId === st.mentoriaId).map(examForStudent);
+      const attempts = db.attempts.filter(a => a.studentId === st.id);
+      const mentoria = db.mentorias.find(m => m.id === st.mentoriaId);
+      return send(res, 200, { name: st.name, mentoria: mentoria ? mentoria.name : '', exams, attempts });
+    }
+    const submitMatch = p.match(/^\/api\/student\/exams\/([a-f0-9]+)\/submit$/);
+    if (submitMatch && req.method === 'POST') {
+      const s = studentOnly(req, res); if (!s) return;
+      const st = db.students.find(x => x.id === s.studentId);
+      const e = db.exams.find(x => x.id === submitMatch[1]);
+      if (!e || (e.mentoriaId && e.mentoriaId !== st.mentoriaId)) return send(res, 404, { error: 'Simulado não encontrado.' });
+      const b = await readBody(req);
+      if (b.type === 'gabarito' && !e.keyReleased) return send(res, 400, { error: 'Gabarito ainda não liberado pelo mentor.' });
+      const attempt = scoreAttempt(st, e, b.type, b.answers || []);
+      return send(res, 200, attempt); // correção só depois da entrega
+    }
+    const matMatch = p.match(/^\/api\/materials\/([a-f0-9]+)$/);
+    if (matMatch && req.method === 'GET') {
+      const s = sessionOf(req);
+      if (!s) return send(res, 401, { error: 'Entre para baixar.' });
+      for (const e of db.exams) {
+        const m = (e.materials || []).find(x => x.id === matMatch[1]);
+        if (m) {
+          if (s.role === 'student') {
+            const st = db.students.find(x => x.id === s.studentId);
+            if (e.mentoriaId && e.mentoriaId !== st.mentoriaId) return send(res, 403, { error: 'Sem acesso.' });
+          }
+          res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${m.name}"` });
+          return res.end(fs.readFileSync(path.join(UPLOADS, m.file)));
+        }
+      }
+      return send(res, 404, { error: 'Material não encontrado.' });
+    }
+    send(res, 404, { error: 'Não encontrado.' });
+  } catch (err) { send(res, 500, { error: String(err.message || err) }); }
+});
+server.listen(PORT, () => console.log(`Plataforma da Mentoria LJ em http://localhost:${PORT}`));

@@ -1,0 +1,1 @@
+{"description":"Plataforma da Mentoria LJ — versão web independente, aluno entra só com código","engines":{"node":">=18"},"main":"server.js","name":"plataforma-mentoria-lj","scripts":{"start":"node server.js"},"version":"1.0.0"}
