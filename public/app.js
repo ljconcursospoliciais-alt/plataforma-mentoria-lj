@@ -31,6 +31,58 @@ async function boot() {
     catch (e) { document.getElementById('e2').textContent = e.message; }
   };
 }
+/* ---------------- GRÁFICOS (HTML/CSS puro) ---------------- */
+const pctOf = (hits, total) => total ? Math.round(100 * hits / total) : 0;
+const byDate = attempts => [...(attempts || [])].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
+function evolutionChart(attempts) {
+  const list = byDate(attempts);
+  if (!list.length) return '<p class="muted">Entregue um simulado para ver sua evolução em gráfico.</p>';
+  return `<div class="chart-wrap" role="img" aria-label="Gráfico de evolução do aproveitamento por simulado">
+    <h3 class="chart-title">Evolução por simulado</h3>
+    <div class="chart-cols">${list.map((a, i) => {
+      const pct = pctOf(a.hits, a.total);
+      const date = new Date(a.createdAt).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+      return `<div class="chart-col" title="${esc(a.examTitle)} — ${a.hits}/${a.total} (${pct}%)">
+        <span class="chart-pct">${pct}%</span>
+        <div class="chart-track"><div class="chart-bar${i === list.length - 1 ? ' latest' : ''}" style="height:${Math.max(pct, 2)}%"></div></div>
+        <span class="chart-label">${esc(a.examTitle)}</span>
+        <span class="chart-date">${date} · ${a.hits}/${a.total}</span>
+      </div>`;
+    }).join('')}</div>
+    <p class="muted chart-note">Barra preta = simulado mais recente.</p></div>`;
+}
+function subjectTotals(attempts) {
+  const totals = {};
+  for (const a of attempts || []) {
+    const src = a.bySubject && Object.keys(a.bySubject).length ? a.bySubject : null;
+    if (src) {
+      for (const [subject, v] of Object.entries(src)) {
+        totals[subject] = totals[subject] || { hits: 0, total: 0 };
+        totals[subject].hits += v.hits || 0; totals[subject].total += v.total || 0;
+      }
+    } else {
+      for (const i of a.items || []) {
+        totals[i.subject || 'Geral'] = totals[i.subject || 'Geral'] || { hits: 0, total: 0 };
+        totals[i.subject || 'Geral'].total++; if (i.hit) totals[i.subject || 'Geral'].hits++;
+      }
+    }
+  }
+  return Object.entries(totals).map(([subject, v]) => ({ subject, ...v, pct: pctOf(v.hits, v.total) }))
+    .sort((a, b) => a.pct - b.pct || a.subject.localeCompare(b.subject, 'pt-BR'));
+}
+function subjectChart(attempts) {
+  const rows = subjectTotals(attempts);
+  if (!rows.length) return '';
+  return `<div class="chart-wrap" role="img" aria-label="Gráfico de desempenho por disciplina">
+    <h3 class="chart-title">Desempenho por disciplina</h3>
+    ${rows.map(r => `<div class="hbar-row">
+      <div class="hbar-head"><span>${esc(r.subject)}</span><b>${r.pct}%</b><span class="muted">${r.hits}/${r.total}</span></div>
+      <div class="hbar-track"><div class="hbar-fill${r.pct < 50 ? ' weak' : ''}" style="width:${Math.max(r.pct, 2)}%"></div></div>
+    </div>`).join('')}
+    <p class="muted chart-note">Da menor para a maior: comece a revisão pelas disciplinas do topo.</p></div>`;
+}
+function performanceCharts(attempts) { return evolutionChart(attempts) + subjectChart(attempts); }
+
 function headerWho(text) {
   who.innerHTML = `<span>${esc(text)}</span> <button class="ghost" id="out">Sair</button>`;
   document.getElementById('out').onclick = async () => { await post('/api/logout'); boot(); };
@@ -45,7 +97,8 @@ async function student() {
   app.innerHTML = `
     <div class="card"><h2>Meu desempenho</h2>
       <p>${st.attempts.length} simulado(s) entregue(s) · aproveitamento médio <b>${avg}%</b></p>
-      ${st.attempts.map(a => `<p>${esc(a.examTitle)} — <b>${a.hits}/${a.total}</b> (${new Date(a.createdAt).toLocaleDateString('pt-BR')})</p>`).join('') || '<p class="muted">Nenhum simulado entregue ainda.</p>'}</div>
+      ${performanceCharts(st.attempts)}
+      ${byDate(st.attempts).map(a => `<p>${esc(a.examTitle)} — <b>${a.hits}/${a.total}</b> (${pctOf(a.hits, a.total)}% · ${new Date(a.createdAt).toLocaleDateString('pt-BR')})</p>`).join('') || '<p class="muted">Nenhum simulado entregue ainda.</p>'}</div>
     <h2>Simulados da mentoria</h2>
     <p class="muted">Responda no tempo da banca, sem pausar, marcando certeza, dúvida ou chute. O gabarito comentado aparece depois da entrega.</p>
     ${st.exams.map(e => `<div class="card"><h3>${esc(e.title)}</h3>
@@ -83,7 +136,8 @@ function markGrid(total, letters, onSubmit, labels) {
   document.getElementById('send').onclick = () => onSubmit(answers);
 }
 function showResult(a) {
-  document.getElementById('result').innerHTML = `<h3>Resultado: ${a.hits}/${a.total}</h3>
+  document.getElementById('result').innerHTML = `<h3>Resultado: ${a.hits}/${a.total} (${pctOf(a.hits, a.total)}%)</h3>
+    ${subjectChart([a])}
     <table><tr><th>Matéria</th><th>Acertos</th></tr>
     ${Object.entries(a.bySubject).map(([s, v]) => `<tr><td>${esc(s)}</td><td>${v.hits}/${v.total}</td></tr>`).join('')}</table>
     <p class="muted">Erro, dúvida e chute foram para o seu caderno de erros.</p>
@@ -129,9 +183,10 @@ async function mentor() {
     <button id="addMentoria">Criar mentoria</button></div>
 
   <div class="card"><h2>Alunos</h2>
-    ${st.students.map(s => `<p><b>${esc(s.name)}</b> · ${esc((st.mentorias.find(m => m.id === s.mentoriaId) || {}).name || '')} ${s.active ? '' : '(acesso revogado)'}
+    ${st.students.map(s => { const mine = st.attempts.filter(a => a.studentId === s.id); const avg = mine.length ? pctOf(mine.reduce((x, a) => x + a.hits, 0), mine.reduce((x, a) => x + a.total, 0)) : null; return `<div style="border-bottom:1px solid #f0e8dc;padding:10px 0"><p><b>${esc(s.name)}</b> · ${esc((st.mentorias.find(m => m.id === s.mentoriaId) || {}).name || '')} ${s.active ? '' : '(acesso revogado)'}${avg === null ? '' : ` · média <b>${avg}%</b> em ${mine.length} entrega(s)`}
       <button class="ghost" onclick="newCode('${s.id}')">Novo código</button>
-      <button class="ghost" onclick="revoke('${s.id}')">Revogar</button></p>`).join('') || '<p class="muted">Nenhum aluno ainda.</p>'}
+      <button class="ghost" onclick="revoke('${s.id}')">Revogar</button></p>
+      <details><summary>Desempenho em gráfico</summary>${mine.length ? performanceCharts(mine) : '<p class="muted">Nenhum simulado entregue ainda.</p>'}</details></div>`; }).join('') || '<p class="muted">Nenhum aluno ainda.</p>'}
     <div id="codeOut"></div>
     <label>Nome do aluno</label><input id="sName">
     <label>Mentoria</label><select id="sMentoria">${mentOpts}</select>
