@@ -19,7 +19,7 @@ function seed() {
       { id: id(), name: 'Mentoria GCM Imperatriz', exam: 'GCM Imperatriz/MA', banca: 'FSADU', examDate: '2027-04-04' },
       { id: id(), name: 'Mentoria PPPE', exam: 'Polícia Penal de Pernambuco', banca: 'Cebraspe', examDate: '2027-03-21' },
     ],
-    students: [], subjects: [], exams: [], attempts: [], goals: [], schedules: [],
+    students: [], subjects: [], exams: [], attempts: [], goals: [], schedules: [], materials: [],
   };
 }
 function id() { return crypto.randomBytes(8).toString('hex'); }
@@ -27,7 +27,7 @@ let db;
 try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); }
 catch { db = seed(); save(); }
 // Migração segura: dados antigos podem não ter campos novos.
-for (const k of ['mentorias','students','subjects','exams','attempts','goals','schedules']) if (!Array.isArray(db[k])) db[k] = [];
+for (const k of ['mentorias','students','subjects','exams','attempts','goals','schedules','materials']) if (!Array.isArray(db[k])) db[k] = [];
 for (const g of db.goals) if (!g.doneBy || typeof g.doneBy !== 'object') g.doneBy = {};
 for (const sc of db.schedules) {
   if (!Array.isArray(sc.items)) sc.items = [];
@@ -101,13 +101,65 @@ const SCHEDULE_TYPES = ['Lei seca', 'Questões comentadas', 'Revisão', 'Simulad
 const normDay = d => SCHEDULE_DAYS.find(x => x.toLowerCase() === String(d || '').trim().toLowerCase()) || null;
 const dayIndex = d => { const i = SCHEDULE_DAYS.indexOf(d); return i < 0 ? 99 : i; };
 const scheduleEligible = (sc, student) => !sc.mentoriaId || sc.mentoriaId === student.mentoriaId;
+const stripAccents = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+function normDayLoose(d) {
+  const t = stripAccents(d).replace(/-feira$/, '').trim();
+  return SCHEDULE_DAYS.find(x => stripAccents(x) === t) || null;
+}
+function normScheduleType(t) {
+  const x = stripAccents(t);
+  if (!x) return null;
+  if (x.includes('lei seca')) return 'Lei seca';
+  if (x.includes('quest')) return 'Questões comentadas';
+  if (x.includes('revis')) return 'Revisão';
+  if (x.includes('simulad')) return 'Simulado';
+  if (x.includes('doutrina') || x.includes('teoria') || x.includes('aula')) return 'Teoria';
+  return SCHEDULE_TYPES.find(y => stripAccents(y) === x) || null;
+}
 function cleanScheduleItem(b) {
-  const day = normDay(b && b.day);
+  if (typeof b === 'string') return parseScheduleText(b)[0] || null;
+  const day = normDayLoose(b && b.day);
   const content = String((b && b.content) || '').trim();
   if (!day || !content) return null;
   return { id: id(), day, content,
-    type: SCHEDULE_TYPES.includes(b.type) ? b.type : 'Outra',
+    type: normScheduleType(b.type) || 'Outra',
     time: String(b.time || '').trim().slice(0, 40), doneBy: {} };
+}
+// Aceita texto livre, ex.: "Segunda - Lei Seca - Arts 144/CF-88 (20 min). Terça- Doutrina - 1h30min."
+function parseScheduleText(text) {
+  const dayNames = 'segunda|terca|terça|quarta|quinta|sexta|sabado|sábado|domingo';
+  const segments = String(text || '')
+    .split(new RegExp(`[;\n]+|\\.\\s+(?=(?:${dayNames})(?:-feira)?\\b)`, 'i'))
+    .map(x => x.trim().replace(/\.+$/, '').trim()).filter(Boolean);
+  const items = [];
+  for (const seg of segments) {
+    const m = seg.match(new RegExp(`^(${dayNames})(?:-feira)?\\b\\s*[-–—:|]?\\s*(.*)$`, 'i'));
+    if (!m) continue;
+    const day = normDayLoose(m[1]);
+    let rest = (m[2] || '').trim();
+    if (!day || !rest) continue;
+    let time = '';
+    const paren = rest.match(/\(([^)]*(?:min|h)[^)]*)\)\s*$/i);
+    if (paren) { time = paren[1].trim(); rest = rest.slice(0, paren.index).trim(); }
+    const parts = rest.split(/\s*[-–—]\s+|\s+[-–—]\s*|\s*\|\s*/).map(x => x.trim()).filter(Boolean);
+    let type = 'Outra', content = rest;
+    const firstType = parts.length ? normScheduleType(parts[0]) : null;
+    if (firstType && parts.length > 1) {
+      type = firstType;
+      content = parts.slice(1).join(' - ');
+      // Se depois do tipo só restou a duração, o conteúdo é o próprio tipo escrito.
+      if (/^\d+\s*h(?:\s*\d+\s*min)?$|^\d+\s*min$/i.test(content)) { time = time || content; content = parts[0]; }
+    } else if (firstType && parts.length === 1) {
+      type = firstType; content = parts[0];
+    }
+    if (!time) {
+      const dur = content.match(/\b(\d+\s*h(?:\s*\d+\s*min)?|\d+\s*min)\s*$/i);
+      if (dur && content.length > dur[0].length) { time = dur[1].trim(); content = content.slice(0, dur.index).replace(/[-–—]\s*$/, '').trim(); }
+    }
+    content = content.replace(/\s+/g, ' ').trim();
+    if (content) items.push({ id: id(), day, content, type, time: time.slice(0, 40), doneBy: {} });
+  }
+  return items;
 }
 const sortedItems = sc => [...(sc.items || [])].sort((a, b) => dayIndex(a.day) - dayIndex(b.day));
 const scheduleForStudent = (sc, student) => {
@@ -138,6 +190,11 @@ const scheduleForMentor = sc => {
   return { id: sc.id, title: sc.title, mentoriaId: sc.mentoriaId, createdAt: sc.createdAt,
     items, totalItems: items.length, totalStudents: eligible.length, studentProgress };
 };
+/* ---------------- Materiais de lei seca e resumos ---------------- */
+const MATERIAL_TYPES = ['Lei seca', 'Resumo para revisão', 'Outro'];
+const MATERIAL_MAX_BYTES = 20 * 1024 * 1024;
+const materialEligible = (m, student) => !m.mentoriaId || m.mentoriaId === student.mentoriaId;
+const materialPublic = m => ({ id: m.id, title: m.title, type: m.type, mentoriaId: m.mentoriaId, name: m.name, size: m.size || 0, createdAt: m.createdAt });
 function scoreAttempt(student, exam, type, answers) {
   // answers: [{n, letter, confidence}] gabarito | [{questionId, letter, confidence}] plataforma
   let items = [];
@@ -208,7 +265,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, {
         mentorias: db.mentorias, subjects: db.subjects,
         students: db.students.map(publicStudent), exams: db.exams, goals: db.goals.map(goalForMentor),
-        schedules: db.schedules.map(scheduleForMentor),
+        schedules: db.schedules.map(scheduleForMentor), materials: db.materials.map(materialPublic),
         attempts: db.attempts.map(a => ({ id: a.id, studentId: a.studentId, examTitle: a.examTitle, hits: a.hits, total: a.total, bySubject: a.bySubject, createdAt: a.createdAt })),
       });
     }
@@ -266,14 +323,19 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/mentor/schedules' && req.method === 'POST') {
       if (!mentorOnly(req, res)) return;
       const b = await readBody(req);
-      if (!b.title || !String(b.title).trim()) return send(res, 400, { error: 'Informe o título do cronograma.' });
+      const title = String(b.title || '').trim() || 'Cronograma da semana';
       const items = [];
       for (const raw of (Array.isArray(b.items) ? b.items : [])) {
         const it = cleanScheduleItem(raw);
-        if (!it) return send(res, 400, { error: 'Item inválido: informe dia da semana e conteúdo.' });
+        if (!it) return send(res, 400, { error: 'Item inválido: informe o dia da semana e o conteúdo.' });
         items.push(it);
       }
-      const sc = { id: id(), title: String(b.title).trim(), mentoriaId: b.mentoriaId || null,
+      if (b.itemsText && String(b.itemsText).trim()) {
+        const parsed = parseScheduleText(b.itemsText);
+        if (!parsed.length) return send(res, 400, { error: 'Não foi possível entender os itens colados. Escreva o dia da semana no início de cada item, por exemplo: Segunda - Lei seca - Art. 144 da CF/88 (20 min).' });
+        items.push(...parsed);
+      }
+      const sc = { id: id(), title, mentoriaId: b.mentoriaId || null,
         createdAt: new Date().toISOString(), items };
       db.schedules.push(sc); save(); return send(res, 200, scheduleForMentor(sc));
     }
@@ -290,8 +352,7 @@ const server = http.createServer(async (req, res) => {
       const b = await readBody(req);
       if (action === 'update') {
         if (b.title !== undefined) {
-          if (!String(b.title).trim()) return send(res, 400, { error: 'Informe o título do cronograma.' });
-          sc.title = String(b.title).trim();
+          sc.title = String(b.title).trim() || 'Cronograma da semana';
         }
         if (b.mentoriaId !== undefined) sc.mentoriaId = b.mentoriaId || null;
         save(); return send(res, 200, scheduleForMentor(sc));
@@ -309,15 +370,40 @@ const server = http.createServer(async (req, res) => {
           save(); return send(res, 200, scheduleForMentor(sc));
         }
         // Editar/atualizar item preserva as marcações dos alunos.
-        const day = b.day !== undefined ? normDay(b.day) : it.day;
+        const day = b.day !== undefined ? normDayLoose(b.day) : it.day;
         const content = b.content !== undefined ? String(b.content).trim() : it.content;
         if (!day || !content) return send(res, 400, { error: 'Item inválido: informe dia da semana e conteúdo.' });
         it.day = day; it.content = content;
-        if (b.type !== undefined) it.type = SCHEDULE_TYPES.includes(b.type) ? b.type : 'Outra';
+        if (b.type !== undefined) it.type = normScheduleType(b.type) || 'Outra';
         if (b.time !== undefined) it.time = String(b.time || '').trim().slice(0, 40);
         save(); return send(res, 200, scheduleForMentor(sc));
       }
       return send(res, 400, { error: 'Ação inválida.' });
+    }
+    if (p === '/api/mentor/materials' && req.method === 'POST') {
+      if (!mentorOnly(req, res)) return;
+      const b = await readBody(req);
+      const buf = Buffer.from(b.base64 || '', 'base64');
+      if (!buf.length) return send(res, 400, { error: 'Escolha o arquivo em PDF para enviar.' });
+      if (buf.length > MATERIAL_MAX_BYTES) return send(res, 400, { error: 'Arquivo muito grande. O limite é de 20 MB por material.' });
+      const safe = String(b.name || 'material.pdf').replace(/[^\w.\- ]/g, '_');
+      if (!/\.pdf$/i.test(safe) || buf.slice(0, 4).toString() !== '%PDF') return send(res, 400, { error: 'Envie um arquivo em PDF válido.' });
+      const file = id() + '-' + safe;
+      fs.writeFileSync(path.join(UPLOADS, file), buf);
+      const m = { id: id(), title: String(b.title || '').trim() || safe.replace(/\.pdf$/i, ''),
+        type: MATERIAL_TYPES.includes(b.type) ? b.type : 'Outro',
+        mentoriaId: b.mentoriaId || null, name: safe, file, size: buf.length,
+        createdAt: new Date().toISOString() };
+      db.materials.push(m); save(); return send(res, 200, materialPublic(m));
+    }
+    const libMatMatch = p.match(/^\/api\/mentor\/materials\/([a-f0-9]+)(\/delete)?$/);
+    if (libMatMatch && (req.method === 'DELETE' || (req.method === 'POST' && libMatMatch[2]))) {
+      if (!mentorOnly(req, res)) return;
+      const m = db.materials.find(x => x.id === libMatMatch[1]);
+      if (!m) return send(res, 404, { error: 'Material não encontrado.' });
+      db.materials = db.materials.filter(x => x.id !== m.id);
+      try { fs.unlinkSync(path.join(UPLOADS, m.file)); } catch {}
+      save(); return send(res, 200, { ok: true });
     }
     if (p === '/api/mentor/exams' && req.method === 'POST') {
       if (!mentorOnly(req, res)) return;
@@ -344,9 +430,11 @@ const server = http.createServer(async (req, res) => {
         e.questions = (b.questions || []).map(q => ({ id: id(), subject: q.subject || 'Geral', statement: q.statement, options: q.options, correct: String(q.correct).toUpperCase(), explanation: q.explanation || '' }));
       } else {
         // material em PDF: {kind: prova|folha|discursiva|material, name, base64}
+        const buf = Buffer.from(b.base64 || '', 'base64');
+        if (buf.length > MATERIAL_MAX_BYTES) return send(res, 400, { error: 'Arquivo muito grande. O limite é de 20 MB por material.' });
         const safe = (b.name || 'material.pdf').replace(/[^\w.\- ]/g, '_');
         const file = id() + '-' + safe;
-        fs.writeFileSync(path.join(UPLOADS, file), Buffer.from(b.base64 || '', 'base64'));
+        fs.writeFileSync(path.join(UPLOADS, file), buf);
         e.materials.push({ id: id(), kind: b.kind || 'material', name: safe, file });
       }
       save(); return send(res, 200, e);
@@ -363,7 +451,8 @@ const server = http.createServer(async (req, res) => {
         .map(g => goalForStudent(g, st));
       const schedules = db.schedules.filter(sc => scheduleEligible(sc, st))
         .map(sc => scheduleForStudent(sc, st));
-      return send(res, 200, { name: st.name, mentoria: mentoria ? mentoria.name : '', exams, attempts, goals, schedules });
+      const materials = db.materials.filter(m => materialEligible(m, st)).map(materialPublic);
+      return send(res, 200, { name: st.name, mentoria: mentoria ? mentoria.name : '', exams, attempts, goals, schedules, materials });
     }
     const goalToggleMatch = p.match(/^\/api\/student\/goals\/([a-f0-9]+)\/toggle$/);
     if (goalToggleMatch && req.method === 'POST') {
@@ -404,6 +493,15 @@ const server = http.createServer(async (req, res) => {
     if (matMatch && req.method === 'GET') {
       const s = sessionOf(req);
       if (!s) return send(res, 401, { error: 'Entre para baixar.' });
+      const lib = db.materials.find(x => x.id === matMatch[1]);
+      if (lib) {
+        if (s.role === 'student') {
+          const st = db.students.find(x => x.id === s.studentId);
+          if (!st || !materialEligible(lib, st)) return send(res, 403, { error: 'Sem acesso a este material.' });
+        }
+        res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${lib.name}"` });
+        return res.end(fs.readFileSync(path.join(UPLOADS, lib.file)));
+      }
       for (const e of db.exams) {
         const m = (e.materials || []).find(x => x.id === matMatch[1]);
         if (m) {
