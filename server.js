@@ -20,6 +20,7 @@ function seed() {
       { id: id(), name: 'Mentoria PPPE', exam: 'Polícia Penal de Pernambuco', banca: 'Cebraspe', examDate: '2027-03-21' },
     ],
     students: [], subjects: [], exams: [], attempts: [], goals: [], schedules: [], materials: [],
+    trainings: [], checkins: [],
   };
 }
 function id() { return crypto.randomBytes(8).toString('hex'); }
@@ -27,11 +28,16 @@ let db;
 try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); }
 catch { db = seed(); save(); }
 // Migração segura: dados antigos podem não ter campos novos.
-for (const k of ['mentorias','students','subjects','exams','attempts','goals','schedules','materials']) if (!Array.isArray(db[k])) db[k] = [];
+for (const k of ['mentorias','students','subjects','exams','attempts','goals','schedules','materials','trainings','checkins']) if (!Array.isArray(db[k])) db[k] = [];
 for (const g of db.goals) if (!g.doneBy || typeof g.doneBy !== 'object') g.doneBy = {};
 for (const sc of db.schedules) {
   if (!Array.isArray(sc.items)) sc.items = [];
   for (const it of sc.items) if (!it.doneBy || typeof it.doneBy !== 'object') it.doneBy = {};
+}
+for (const st of db.students) if (!st.profile || typeof st.profile !== 'object') st.profile = { hoursPerDay: '', studyDays: '', subjectGoals: '' };
+for (const a of db.attempts) for (const it of (a.items || [])) {
+  if (!it.theme) it.theme = it.subject || 'Geral';
+  if (it.reason === undefined) it.reason = '';
 }
 function save() { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
 
@@ -69,7 +75,8 @@ function readBody(req) {
 }
 const mentorOnly = (req, res) => { const s = sessionOf(req); if (!s || s.role !== 'mentor') { send(res, 401, { error: 'Acesso do mentor necessário.' }); return null; } return s; };
 const studentOnly = (req, res) => { const s = sessionOf(req); if (!s || s.role !== 'student') { send(res, 401, { error: 'Entre com seu código de acesso.' }); return null; } return s; };
-const publicStudent = s => ({ id: s.id, name: s.name, mentoriaId: s.mentoriaId, active: s.active !== false, hasCode: !!s.codeHash });
+const publicStudent = s => ({ id: s.id, name: s.name, mentoriaId: s.mentoriaId, active: s.active !== false, hasCode: !!s.codeHash,
+  profile: { hoursPerDay: (s.profile || {}).hoursPerDay || '', studyDays: (s.profile || {}).studyDays || '', subjectGoals: (s.profile || {}).subjectGoals || '' } });
 const examForStudent = e => ({
   id: e.id, title: e.title, mentoriaId: e.mentoriaId, totalQuestions: e.totalQuestions,
   alternatives: e.alternatives, minutes: e.minutes, keyReleased: !!e.keyReleased,
@@ -79,6 +86,110 @@ const examForStudent = e => ({
 });
 const GOAL_TYPES = ['Lei seca', 'Revisão 24h', 'Revisão 7d', 'Revisão 30d', 'Outra'];
 const todayStr = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Fortaleza' }).format(new Date());
+/* ---------------- Datas, revisões automáticas, constância e erros ---------------- */
+const isDateStr = d => /^\d{4}-\d{2}-\d{2}$/.test(String(d || ''));
+function addDays(dateStr, n) {
+  const base = isDateStr(dateStr) ? dateStr : todayStr();
+  const d = new Date(base + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+function mondayOf(dateStr) {
+  const d = new Date((isDateStr(dateStr) ? dateStr : todayStr()) + 'T12:00:00Z');
+  const dow = d.getUTCDay(); // 0 domingo
+  d.setUTCDate(d.getUTCDate() - ((dow + 6) % 7));
+  return d.toISOString().slice(0, 10);
+}
+// Gera Revisão 24h/7d/30d ligadas a um conteúdo novo. Não duplica a mesma revisão.
+function generateRevisions({ baseDate, content, mentoriaId, description }) {
+  const created = [];
+  const label = String(content || '').trim().slice(0, 120) || 'conteúdo novo';
+  for (const [type, days] of [['Revisão 24h', 1], ['Revisão 7d', 7], ['Revisão 30d', 30]]) {
+    const title = `${type} — ${label}`;
+    const dueDate = addDays(baseDate, days);
+    if (db.goals.some(g => g.title === title && g.dueDate === dueDate && (g.mentoriaId || null) === (mentoriaId || null))) continue;
+    const g = { id: id(), title, mentoriaId: mentoriaId || null, type,
+      description: description || `Revisão automática do conteúdo: ${label}. Revisão vencida vem antes de conteúdo novo.`,
+      dueDate, createdAt: new Date().toISOString(), doneBy: {}, autoRevision: true };
+    db.goals.push(g); created.push(g);
+  }
+  return created;
+}
+function checkinSummary(studentId) {
+  const today = todayStr();
+  const monday = mondayOf(today);
+  const weekDates = Array.from({ length: 7 }, (_, i) => addDays(monday, i));
+  const mine = db.checkins.filter(c => c.studentId === studentId);
+  const week = weekDates.map(date => {
+    const c = mine.find(x => x.date === date);
+    return { date, hours: c ? c.hours : null, questions: c ? c.questions : null, launched: !!c };
+  });
+  const launched = week.filter(d => d.launched && (d.hours > 0 || d.questions > 0));
+  const todayEntry = mine.find(c => c.date === today) || null;
+  const yesterdayEntry = mine.find(c => c.date === addDays(today, -1)) || null;
+  return {
+    today, monday, week,
+    todayEntry: todayEntry ? { date: todayEntry.date, hours: todayEntry.hours, questions: todayEntry.questions } : null,
+    daysStudied: launched.length,
+    totalHours: Math.round(week.reduce((s, d) => s + (d.hours || 0), 0) * 10) / 10,
+    totalQuestions: week.reduce((s, d) => s + (d.questions || 0), 0),
+    missingToday: !todayEntry, missingYesterday: !yesterdayEntry,
+  };
+}
+const ERROR_REASONS = ['conteúdo', 'leitura', 'palavra trocada', 'outro'];
+function errorNotebook(studentId) {
+  const items = [];
+  for (const a of db.attempts.filter(x => x.studentId === studentId)) {
+    for (const it of (a.items || [])) {
+      if (it.hit && it.confidence === 'certeza') continue;
+      items.push({ attemptId: a.id, examTitle: a.examTitle, kind: a.kind || 'simulado', createdAt: a.createdAt,
+        n: it.n, subject: it.subject || 'Geral', theme: it.theme || it.subject || 'Geral',
+        letter: it.letter || '', correct: it.correct, confidence: it.confidence, hit: !!it.hit,
+        reason: it.reason || '', explanation: it.explanation || '' });
+    }
+  }
+  const missesByTheme = {};
+  for (const i of items) if (!i.hit) missesByTheme[i.theme] = (missesByTheme[i.theme] || 0) + 1;
+  for (const i of items) { i.themeMisses = missesByTheme[i.theme] || 0; i.recurrent = i.themeMisses >= 2; }
+  const recurrentThemes = Object.entries(missesByTheme).filter(([, n]) => n >= 2)
+    .map(([theme, misses]) => ({ theme, misses })).sort((a, b) => b.misses - a.misses);
+  return { items: items.reverse(), recurrentThemes };
+}
+function setErrorReason(studentId, attemptId, n, reason, theme) {
+  if (reason && !ERROR_REASONS.includes(reason)) return { error: 'Motivo inválido. Use conteúdo, leitura, palavra trocada ou outro.' };
+  const a = db.attempts.find(x => x.id === attemptId && x.studentId === studentId);
+  if (!a) return { error: 'Entrega não encontrada.' };
+  const it = (a.items || []).find(x => Number(x.n) === Number(n));
+  if (!it) return { error: 'Questão não encontrada no caderno de erros.' };
+  it.reason = reason || '';
+  if (theme && String(theme).trim()) it.theme = String(theme).trim().slice(0, 120);
+  save();
+  return { ok: true, notebook: errorNotebook(studentId) };
+}
+/* ---------------- Treino diário de questões comentadas ---------------- */
+const trainingEligible = (t, student) => !t.mentoriaId || t.mentoriaId === student.mentoriaId;
+const trainingForStudent = t => ({
+  id: t.id, title: t.title, mentoriaId: t.mentoriaId, createdAt: t.createdAt,
+  // NUNCA enviar letra correta nem comentário antes da entrega:
+  questions: (t.questions || []).map(q => ({ id: q.id, subject: q.subject, theme: q.theme || q.subject,
+    statement: q.statement, options: q.options, origin: q.origin || '', originType: q.originType || '' })),
+});
+const trainingForMentor = t => ({ ...t,
+  attempts: db.attempts.filter(a => a.examId === t.id).length });
+function cleanTrainingQuestion(q) {
+  const options = (Array.isArray(q && q.options) ? q.options : []).map(o => String(o || '').trim()).filter(Boolean);
+  const statement = String((q && q.statement) || '').trim();
+  const correct = String((q && q.correct) || '').trim().toUpperCase();
+  if (!statement) return null;
+  if (options.length < 4 || options.length > 5) return null;
+  if (!'ABCDE'.slice(0, options.length).includes(correct)) return null;
+  return { id: id(), subject: String(q.subject || 'Geral').trim() || 'Geral',
+    theme: String(q.theme || q.subject || 'Geral').trim() || 'Geral',
+    statement, options, correct,
+    explanation: String(q.explanation || '').trim(),
+    origin: String(q.origin || '').trim().slice(0, 160),
+    originType: q.originType === 'adaptada' ? 'adaptada' : (q.originType === 'real' ? 'real' : '') };
+}
 const goalEligible = (g, student) => !g.mentoriaId || g.mentoriaId === student.mentoriaId;
 const goalForStudent = (g, student) => ({
   id: g.id, title: g.title, mentoriaId: g.mentoriaId, type: g.type,
@@ -169,7 +280,7 @@ const scheduleForStudent = (sc, student) => {
     doneAt: (it.doneBy && it.doneBy[student.id]) || null,
   }));
   const doneCount = items.filter(i => i.done).length;
-  return { id: sc.id, title: sc.title, mentoriaId: sc.mentoriaId, items,
+  return { id: sc.id, title: sc.title, mentoriaId: sc.mentoriaId, startDate: sc.startDate || '', items,
     doneCount, totalItems: items.length,
     pct: items.length ? Math.round(100 * doneCount / items.length) : 0 };
 };
@@ -187,7 +298,7 @@ const scheduleForMentor = sc => {
     const total = (sc.items || []).length;
     return { id: st.id, name: st.name, done, total, pct: total ? Math.round(100 * done / total) : 0 };
   }).sort((a, b) => a.pct - b.pct || a.name.localeCompare(b.name, 'pt-BR'));
-  return { id: sc.id, title: sc.title, mentoriaId: sc.mentoriaId, createdAt: sc.createdAt,
+  return { id: sc.id, title: sc.title, mentoriaId: sc.mentoriaId, startDate: sc.startDate || '', createdAt: sc.createdAt,
     items, totalItems: items.length, totalStudents: eligible.length, studentProgress };
 };
 /* ---------------- Materiais de lei seca e resumos ---------------- */
@@ -195,18 +306,18 @@ const MATERIAL_TYPES = ['Lei seca', 'Resumo para revisão', 'Outro'];
 const MATERIAL_MAX_BYTES = 20 * 1024 * 1024;
 const materialEligible = (m, student) => !m.mentoriaId || m.mentoriaId === student.mentoriaId;
 const materialPublic = m => ({ id: m.id, title: m.title, type: m.type, mentoriaId: m.mentoriaId, name: m.name, size: m.size || 0, createdAt: m.createdAt });
-function scoreAttempt(student, exam, type, answers) {
-  // answers: [{n, letter, confidence}] gabarito | [{questionId, letter, confidence}] plataforma
+function scoreAttempt(student, exam, type, answers, kind = 'simulado') {
+  // answers: [{n, letter, confidence}] gabarito | [{questionId, letter, confidence, reason}] plataforma/treino
   let items = [];
   if (type === 'gabarito') {
     items = (exam.key || []).map(k => {
       const a = answers.find(x => Number(x.n) === k.n) || {};
-      return { n: k.n, subject: k.subject || 'Geral', correct: k.correct, letter: (a.letter || '').toUpperCase(), confidence: a.confidence || 'duvida' };
+      return { n: k.n, subject: k.subject || 'Geral', theme: k.theme || k.subject || 'Geral', correct: k.correct, letter: (a.letter || '').toUpperCase(), confidence: a.confidence || 'duvida', reason: ERROR_REASONS.includes(a.reason) ? a.reason : '' };
     });
   } else {
     items = (exam.questions || []).map((q, i) => {
       const a = answers.find(x => x.questionId === q.id) || {};
-      return { n: i + 1, subject: q.subject || 'Geral', correct: q.correct, explanation: q.explanation || '', letter: (a.letter || '').toUpperCase(), confidence: a.confidence || 'duvida' };
+      return { n: i + 1, subject: q.subject || 'Geral', theme: q.theme || q.subject || 'Geral', correct: q.correct, explanation: q.explanation || '', origin: q.origin || '', originType: q.originType || '', letter: (a.letter || '').toUpperCase(), confidence: a.confidence || 'duvida', reason: ERROR_REASONS.includes(a.reason) ? a.reason : '' };
     });
   }
   const bySubject = {};
@@ -217,7 +328,7 @@ function scoreAttempt(student, exam, type, answers) {
     bySubject[it.subject] = bySubject[it.subject] || { total: 0, hits: 0 };
     bySubject[it.subject].total++; if (it.hit) bySubject[it.subject].hits++;
   }
-  const attempt = { id: id(), studentId: student.id, examId: exam.id, examTitle: exam.title, type, items, hits, total: items.length, bySubject, createdAt: new Date().toISOString() };
+  const attempt = { id: id(), studentId: student.id, examId: exam.id, examTitle: exam.title, type, kind, items, hits, total: items.length, bySubject, createdAt: new Date().toISOString() };
   db.attempts.push(attempt); save();
   return attempt;
 }
@@ -264,9 +375,11 @@ const server = http.createServer(async (req, res) => {
       if (!mentorOnly(req, res)) return;
       return send(res, 200, {
         mentorias: db.mentorias, subjects: db.subjects,
-        students: db.students.map(publicStudent), exams: db.exams, goals: db.goals.map(goalForMentor),
+        students: db.students.map(s => ({ ...publicStudent(s), checkin: checkinSummary(s.id), errorNotebook: errorNotebook(s.id) })),
+        exams: db.exams, goals: db.goals.map(goalForMentor),
         schedules: db.schedules.map(scheduleForMentor), materials: db.materials.map(materialPublic),
-        attempts: db.attempts.map(a => ({ id: a.id, studentId: a.studentId, examTitle: a.examTitle, hits: a.hits, total: a.total, bySubject: a.bySubject, createdAt: a.createdAt })),
+        trainings: db.trainings.map(trainingForMentor),
+        attempts: db.attempts.map(a => ({ id: a.id, studentId: a.studentId, examTitle: a.examTitle, kind: a.kind || 'simulado', hits: a.hits, total: a.total, bySubject: a.bySubject, createdAt: a.createdAt })),
       });
     }
     if (p === '/api/mentor/mentorias' && req.method === 'POST') {
@@ -286,20 +399,38 @@ const server = http.createServer(async (req, res) => {
       const b = await readBody(req);
       const code = 'LJ-' + crypto.randomBytes(4).toString('hex').toUpperCase();
       const { salt, hash } = hashCode(code);
-      const st = { id: id(), name: b.name, mentoriaId: b.mentoriaId, codeSalt: salt, codeHash: hash, active: true };
+      const st = { id: id(), name: b.name, mentoriaId: b.mentoriaId, codeSalt: salt, codeHash: hash, active: true,
+        profile: { hoursPerDay: String((b.profile || {}).hoursPerDay || '').trim().slice(0, 40),
+          studyDays: String((b.profile || {}).studyDays || '').trim().slice(0, 120),
+          subjectGoals: String((b.profile || {}).subjectGoals || '').trim().slice(0, 500) } };
       db.students.push(st); save();
       return send(res, 200, { student: publicStudent(st), code }); // código mostrado uma única vez
     }
-    const codeMatch = p.match(/^\/api\/mentor\/students\/([a-f0-9]+)\/(new-code|revoke)$/);
+    const codeMatch = p.match(/^\/api\/mentor\/students\/([a-f0-9]+)\/(new-code|revoke|profile)$/);
     if (codeMatch && req.method === 'POST') {
       if (!mentorOnly(req, res)) return;
       const st = db.students.find(s => s.id === codeMatch[1]);
       if (!st) return send(res, 404, { error: 'Aluno não encontrado.' });
+      if (codeMatch[2] === 'profile') {
+        const b = await readBody(req);
+        st.profile = { hoursPerDay: String(b.hoursPerDay || '').trim().slice(0, 40),
+          studyDays: String(b.studyDays || '').trim().slice(0, 120),
+          subjectGoals: String(b.subjectGoals || '').trim().slice(0, 500) };
+        save(); return send(res, 200, { ok: true, student: publicStudent(st) });
+      }
       if (codeMatch[2] === 'revoke') { st.active = false; st.codeHash = null; save(); return send(res, 200, { ok: true }); }
       const code = 'LJ-' + crypto.randomBytes(4).toString('hex').toUpperCase();
       const { salt, hash } = hashCode(code);
       st.codeSalt = salt; st.codeHash = hash; st.active = true; save();
       return send(res, 200, { code });
+    }
+    const mentorErrorMatch = p.match(/^\/api\/mentor\/students\/([a-f0-9]+)\/errors\/reason$/);
+    if (mentorErrorMatch && req.method === 'POST') {
+      if (!mentorOnly(req, res)) return;
+      const b = await readBody(req);
+      const r = setErrorReason(mentorErrorMatch[1], b.attemptId, b.n, b.reason, b.theme);
+      if (r.error) return send(res, 400, { error: r.error });
+      return send(res, 200, r);
     }
     if (p === '/api/mentor/goals' && req.method === 'POST') {
       if (!mentorOnly(req, res)) return;
@@ -310,7 +441,13 @@ const server = http.createServer(async (req, res) => {
         type: GOAL_TYPES.includes(b.type) ? b.type : 'Outra',
         description: String(b.description || '').trim(), dueDate: b.dueDate || '',
         createdAt: new Date().toISOString(), doneBy: {} };
-      db.goals.push(g); save(); return send(res, 200, goalForMentor(g));
+      db.goals.push(g);
+      let revisions = [];
+      if (b.generateRevisions && !g.type.startsWith('Revisão')) {
+        revisions = generateRevisions({ baseDate: g.dueDate || todayStr(), content: g.title,
+          mentoriaId: g.mentoriaId, description: g.description ? `Revisão automática de: ${g.title}. ${g.description}` : '' });
+      }
+      save(); return send(res, 200, { ...goalForMentor(g), revisions: revisions.map(goalForMentor) });
     }
     const goalDelMatch = p.match(/^\/api\/mentor\/goals\/([a-f0-9]+)(\/delete)?$/);
     if (goalDelMatch && (req.method === 'DELETE' || (req.method === 'POST' && goalDelMatch[2]))) {
@@ -335,9 +472,20 @@ const server = http.createServer(async (req, res) => {
         if (!parsed.length) return send(res, 400, { error: 'Não foi possível entender os itens colados. Escreva o dia da semana no início de cada item, por exemplo: Segunda - Lei seca - Art. 144 da CF/88 (20 min).' });
         items.push(...parsed);
       }
-      const sc = { id: id(), title, mentoriaId: b.mentoriaId || null,
+      const startDate = isDateStr(b.startDate) ? b.startDate : mondayOf(todayStr());
+      const sc = { id: id(), title, mentoriaId: b.mentoriaId || null, startDate,
         createdAt: new Date().toISOString(), items };
-      db.schedules.push(sc); save(); return send(res, 200, scheduleForMentor(sc));
+      db.schedules.push(sc);
+      let revisions = [];
+      if (b.generateRevisions) {
+        for (const it of items) {
+          if (it.type === 'Teoria' || it.type === 'Lei seca') {
+            revisions.push(...generateRevisions({ baseDate: addDays(startDate, dayIndex(it.day)),
+              content: it.content, mentoriaId: sc.mentoriaId }));
+          }
+        }
+      }
+      save(); return send(res, 200, { ...scheduleForMentor(sc), revisions: revisions.map(goalForMentor) });
     }
     const schedMatch = p.match(/^\/api\/mentor\/schedules\/([a-f0-9]+)(?:\/(update|delete|items)(?:\/([a-f0-9]+)\/(update|delete))?)?$/);
     if (schedMatch && (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE')) {
@@ -360,7 +508,13 @@ const server = http.createServer(async (req, res) => {
       if (action === 'items' && !itemId) {
         const it = cleanScheduleItem(b);
         if (!it) return send(res, 400, { error: 'Item inválido: informe dia da semana e conteúdo.' });
-        sc.items.push(it); save(); return send(res, 200, scheduleForMentor(sc));
+        sc.items.push(it);
+        let revisions = [];
+        if (b.generateRevisions && (it.type === 'Teoria' || it.type === 'Lei seca')) {
+          revisions = generateRevisions({ baseDate: addDays(sc.startDate || mondayOf(todayStr()), dayIndex(it.day)),
+            content: it.content, mentoriaId: sc.mentoriaId });
+        }
+        save(); return send(res, 200, { ...scheduleForMentor(sc), revisions: revisions.map(goalForMentor) });
       }
       if (action === 'items' && itemId) {
         const it = sc.items.find(x => x.id === itemId);
@@ -405,6 +559,29 @@ const server = http.createServer(async (req, res) => {
       try { fs.unlinkSync(path.join(UPLOADS, m.file)); } catch {}
       save(); return send(res, 200, { ok: true });
     }
+    if (p === '/api/mentor/trainings' && req.method === 'POST') {
+      if (!mentorOnly(req, res)) return;
+      const b = await readBody(req);
+      const title = String(b.title || '').trim() || 'Treino diário de questões comentadas';
+      const raw = Array.isArray(b.questions) ? b.questions : [];
+      if (!raw.length) return send(res, 400, { error: 'Adicione pelo menos uma questão ao treino.' });
+      const questions = [];
+      for (let i = 0; i < raw.length; i++) {
+        const q = cleanTrainingQuestion(raw[i]);
+        if (!q) return send(res, 400, { error: `Questão ${i + 1} inválida: informe enunciado, de 4 a 5 alternativas preenchidas e a letra correta dentro das alternativas.` });
+        questions.push(q);
+      }
+      const t = { id: id(), title, mentoriaId: b.mentoriaId || null, questions, createdAt: new Date().toISOString() };
+      db.trainings.push(t); save(); return send(res, 200, trainingForMentor(t));
+    }
+    const trainingDelMatch = p.match(/^\/api\/mentor\/trainings\/([a-f0-9]+)(\/delete)?$/);
+    if (trainingDelMatch && (req.method === 'DELETE' || (req.method === 'POST' && trainingDelMatch[2]))) {
+      if (!mentorOnly(req, res)) return;
+      const before = db.trainings.length;
+      db.trainings = db.trainings.filter(t => t.id !== trainingDelMatch[1]);
+      if (db.trainings.length === before) return send(res, 404, { error: 'Treino não encontrado.' });
+      save(); return send(res, 200, { ok: true });
+    }
     if (p === '/api/mentor/exams' && req.method === 'POST') {
       if (!mentorOnly(req, res)) return;
       const b = await readBody(req);
@@ -427,7 +604,7 @@ const server = http.createServer(async (req, res) => {
         e.totalQuestions = e.key.length || e.totalQuestions;
         e.keyReleased = true;
       } else if (examMatch[2] === 'questions') {
-        e.questions = (b.questions || []).map(q => ({ id: id(), subject: q.subject || 'Geral', statement: q.statement, options: q.options, correct: String(q.correct).toUpperCase(), explanation: q.explanation || '' }));
+        e.questions = (b.questions || []).map(q => ({ id: id(), subject: q.subject || 'Geral', theme: q.theme || q.subject || 'Geral', statement: q.statement, options: q.options, correct: String(q.correct).toUpperCase(), explanation: q.explanation || '', origin: q.origin || '', originType: q.originType || '' }));
       } else {
         // material em PDF: {kind: prova|folha|discursiva|material, name, base64}
         const buf = Buffer.from(b.base64 || '', 'base64');
@@ -452,7 +629,40 @@ const server = http.createServer(async (req, res) => {
       const schedules = db.schedules.filter(sc => scheduleEligible(sc, st))
         .map(sc => scheduleForStudent(sc, st));
       const materials = db.materials.filter(m => materialEligible(m, st)).map(materialPublic);
-      return send(res, 200, { name: st.name, mentoria: mentoria ? mentoria.name : '', exams, attempts, goals, schedules, materials });
+      const trainings = db.trainings.filter(t => trainingEligible(t, st)).map(trainingForStudent);
+      return send(res, 200, { name: st.name, mentoria: mentoria ? mentoria.name : '', exams, attempts, goals, schedules, materials,
+        profile: publicStudent(st).profile, checkin: checkinSummary(st.id), trainings, errorNotebook: errorNotebook(st.id) });
+    }
+    if (p === '/api/student/checkin' && req.method === 'POST') {
+      const s = studentOnly(req, res); if (!s) return;
+      const st = db.students.find(x => x.id === s.studentId);
+      const b = await readBody(req);
+      const hours = Number(String(b.hours ?? '').replace(',', '.'));
+      const questions = Number(b.questions);
+      if (!Number.isFinite(hours) || hours < 0 || hours > 24) return send(res, 400, { error: 'Informe as horas estudadas hoje, de 0 a 24.' });
+      if (!Number.isFinite(questions) || questions < 0 || questions > 10000 || !Number.isInteger(questions)) return send(res, 400, { error: 'Informe a quantidade de questões feitas hoje.' });
+      const date = todayStr();
+      let entry = db.checkins.find(c => c.studentId === st.id && c.date === date);
+      if (entry) { entry.hours = Math.round(hours * 10) / 10; entry.questions = questions; entry.updatedAt = new Date().toISOString(); }
+      else { entry = { id: id(), studentId: st.id, date, hours: Math.round(hours * 10) / 10, questions, createdAt: new Date().toISOString() }; db.checkins.push(entry); }
+      save(); return send(res, 200, { ok: true, checkin: checkinSummary(st.id) });
+    }
+    if (p === '/api/student/errors/reason' && req.method === 'POST') {
+      const s = studentOnly(req, res); if (!s) return;
+      const b = await readBody(req);
+      const r = setErrorReason(s.studentId, b.attemptId, b.n, b.reason, b.theme);
+      if (r.error) return send(res, 400, { error: r.error });
+      return send(res, 200, r);
+    }
+    const trainingSubmitMatch = p.match(/^\/api\/student\/trainings\/([a-f0-9]+)\/submit$/);
+    if (trainingSubmitMatch && req.method === 'POST') {
+      const s = studentOnly(req, res); if (!s) return;
+      const st = db.students.find(x => x.id === s.studentId);
+      const t = db.trainings.find(x => x.id === trainingSubmitMatch[1]);
+      if (!t || !trainingEligible(t, st)) return send(res, 404, { error: 'Treino não encontrado.' });
+      const b = await readBody(req);
+      const attempt = scoreAttempt(st, t, 'plataforma', b.answers || [], 'treino');
+      return send(res, 200, attempt); // comentário só depois da entrega
     }
     const goalToggleMatch = p.match(/^\/api\/student\/goals\/([a-f0-9]+)\/toggle$/);
     if (goalToggleMatch && req.method === 'POST') {
