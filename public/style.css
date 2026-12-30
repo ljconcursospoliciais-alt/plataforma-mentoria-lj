@@ -87,3 +87,16 @@ details.acc-sub>summary{padding:14px}
 details.acc-sub .acc-title{font-size:16px}
 details.acc-sub .acc-body{padding:4px 14px 14px}
 @media (max-width:560px){details.acc>summary{padding:16px 14px}.acc-body{padding:4px 14px 16px}.acc-title{font-size:18px}.acc-sum{font-size:13px}}
+
+/* Ficha, constância, treino diário e caderno de erros */
+.check-line{display:flex;gap:10px;align-items:flex-start;font-weight:600;margin:10px 0 14px;cursor:pointer}
+.check-line input{width:auto;margin:3px 0 0;transform:scale(1.25);accent-color:#f97316}
+.checkin-week{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;margin:12px 0}
+.checkin-day{border:1.5px solid #e7ded2;border-radius:12px;padding:8px 4px;text-align:center;background:#fffdf9;display:flex;flex-direction:column;gap:4px}
+.checkin-day b{font-size:13px}
+.checkin-day span{font-size:12px;color:#78716c}
+.checkin-day.done{background:#17130f;color:#fff;border-color:#17130f}
+.checkin-day.done span{color:#fdba74}
+.checkin-day.today{outline:2.5px solid #f97316;outline-offset:1px}
+.sched-item.recurrent{border-color:#b91c1c;border-left-color:#b91c1c;background:#fef2f2}
+@media (max-width:560px){.checkin-week{gap:4px}.checkin-day{padding:7px 2px}.checkin-day span{font-size:11px}}

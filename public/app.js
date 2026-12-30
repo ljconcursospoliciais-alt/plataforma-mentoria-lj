@@ -187,6 +187,70 @@ function materialsCardStudent(materials) {
       <p>📄 <a href="/api/materials/${m.id}">Baixar ${esc(m.name)}</a></p>
     </div>`).join('') : '<p class="muted">Nenhum material lançado ainda. O mentor coloca aqui os PDFs de lei seca e os resumos para revisão.</p>'}`);
 }
+/* ---------------- FICHA, CONSTÂNCIA, TREINO E ERROS ---------------- */
+const REASON_OPTS = sel => `<option value="">Classificar motivo do erro</option>` +
+  ['conteúdo', 'leitura', 'palavra trocada', 'outro'].map(r => `<option value="${r}"${r === sel ? ' selected' : ''}>${r}</option>`).join('');
+function profileCardStudent(profile) {
+  const pf = profile || {};
+  const filled = [pf.hoursPerDay, pf.studyDays, pf.subjectGoals].filter(Boolean).length;
+  return accordion('aluno-ficha', 'Minha ficha da semana zero',
+    filled ? `${pf.hoursPerDay ? pf.hoursPerDay + ' por dia' : 'ficha preenchida'}` : 'aguardando preenchimento do mentor',
+    `<p><b>Horas de estudo por dia:</b> ${esc(pf.hoursPerDay || 'a definir com o mentor')}</p>
+     <p><b>Dias de estudo na semana:</b> ${esc(pf.studyDays || 'a definir com o mentor')}</p>
+     <p><b>Meta de acertos por disciplina:</b> ${esc(pf.subjectGoals || 'a definir com o mentor')}</p>
+     <p class="muted">Esta ficha nasce na semana zero e guia o cronograma, as metas e a cobrança semanal.</p>`);
+}
+function checkinCardStudent(checkin) {
+  const c = checkin || { week: [], daysStudied: 0, totalHours: 0, totalQuestions: 0, todayEntry: null };
+  const dayNames = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
+  return accordion('aluno-constancia', 'Constância — check diário',
+    `${c.daysStudied} dia(s) estudado(s) na semana · ${c.totalHours}h · ${c.totalQuestions} questões`,
+    `<p>Semana atual: <b>${c.daysStudied} dia(s) estudado(s)</b> · <b>${c.totalHours} hora(s)</b> · <b>${c.totalQuestions} questão(ões)</b></p>
+     <div class="checkin-week">${(c.week || []).map((d, i) => `<div class="checkin-day${d.launched ? ' done' : ''}${d.date === c.today ? ' today' : ''}">
+       <b>${dayNames[i].slice(0, 3)}</b><span>${d.launched ? `${d.hours}h · ${d.questions}q` : '—'}</span></div>`).join('')}</div>
+     <label>Horas estudadas hoje</label><input id="ckHours" type="number" min="0" max="24" step="0.5" value="${c.todayEntry ? c.todayEntry.hours : ''}" placeholder="Ex.: 3">
+     <label>Questões feitas hoje</label><input id="ckQuestions" type="number" min="0" step="1" value="${c.todayEntry ? c.todayEntry.questions : ''}" placeholder="Ex.: 40">
+     <button id="saveCheckin">${c.todayEntry ? 'Corrigir o lançamento de hoje' : 'Lançar o estudo de hoje'}</button>
+     <p class="msg" id="ckMsg"></p>`, true);
+}
+function trainingsCardStudent(trainings, attempts) {
+  const list = trainings || [];
+  const doneIds = new Set((attempts || []).filter(a => a.kind === 'treino').map(a => a.examId));
+  return accordion('aluno-treinos', 'Treino diário de questões comentadas',
+    list.length ? `${list.length} bloco(s) · ${list.filter(t => doneIds.has(t.id)).length} entregue(s)` : 'nenhum bloco',
+    `<p class="muted">Questões comentadas todos os dias: responda marcando certeza, dúvida ou chute. O comentário aparece depois da entrega.</p>
+     ${list.map(t => accordion('aluno-treino-' + t.id, esc(t.title),
+       `${t.questions.length} questão(ões)${doneIds.has(t.id) ? ' · entregue' : ''}`,
+       `<p class="muted">${t.questions.length} questão(ões) comentada(s)</p>
+        <button onclick="answerTraining('${t.id}')">${doneIds.has(t.id) ? 'Refazer o treino' : 'Responder o treino'}</button>`,
+       false, true)).join('') || '<p class="muted">Nenhum treino lançado ainda. O mentor lança o bloco do dia aqui.</p>'}`);
+}
+function errorNotebookBody(nb, owner) {
+  const book = nb || { items: [], recurrentThemes: [] };
+  if (!book.items.length) return '<p class="muted">Nada aqui ainda. Erro, dúvida e chute caem neste caderno para revisão.</p>';
+  const recurrent = book.recurrentThemes.length
+    ? `<div class="goal overdue"><p><b>Errou 2 vezes ou mais — volta na semana seguinte:</b></p>
+       ${book.recurrentThemes.map(r => `<p><span class="goal-late">${r.misses}x</span> <b>${esc(r.theme)}</b></p>`).join('')}</div>` : '';
+  const rows = book.items.map(i => `<div class="sched-item${i.recurrent ? ' recurrent' : ''}">
+    <p><b>${esc(i.theme)}</b> <span class="muted">· ${esc(i.subject)} · ${esc(i.examTitle)} · questão ${i.n}</span>
+    ${i.recurrent ? ` <span class="goal-late">errou ${i.themeMisses}x</span>` : ''}</p>
+    <p>Sua letra: <b>${esc(i.letter || '—')}</b> · Correta: <b>${esc(i.correct)}</b> · Marcação: ${esc(i.confidence === 'duvida' ? 'dúvida' : i.confidence)}${i.hit ? ' · <span class="ok">acertou</span>' : ''}</p>
+    ${i.explanation ? `<p class="muted">${esc(i.explanation)}</p>` : ''}
+    <label>Motivo do erro</label>
+    <select id="err-reason-${owner}-${i.attemptId}-${i.n}">${REASON_OPTS(i.reason)}</select>
+    <button class="ghost" onclick="saveErrorReason('${owner}','${i.attemptId}',${i.n})">Salvar motivo</button>
+  </div>`).join('');
+  return recurrent + rows;
+}
+window.saveErrorReason = async (owner, attemptId, n) => {
+  const sel = document.getElementById(`err-reason-${owner}-${attemptId}-${n}`);
+  try {
+    if (owner === 'aluno') await post('/api/student/errors/reason', { attemptId, n, reason: sel.value });
+    else await post(`/api/mentor/students/${owner}/errors/reason`, { attemptId, n, reason: sel.value });
+    window._flash = 'Motivo do erro salvo no caderno de erros.';
+    boot();
+  } catch (e) { alert(e.message); }
+};
 function headerWho(text) {
   who.innerHTML = `<span>${esc(text)}</span> <button class="ghost" id="out">Sair</button>`;
   document.getElementById('out').onclick = async () => { await post('/api/logout'); boot(); };
@@ -197,14 +261,17 @@ async function student() {
   const st = await api('/api/student/state');
   headerWho(`Olá, ${st.name}${st.mentoria ? ' · ' + st.mentoria : ''}`);
   const avg = st.attempts.length ? Math.round(100 * st.attempts.reduce((a, x) => a + x.hits, 0) / st.attempts.reduce((a, x) => a + x.total, 0)) : 0;
-  const errors = st.attempts.flatMap(a => a.items.filter(i => !i.hit || i.confidence !== 'certeza').map(i => ({ ...i, exam: a.examTitle })));
-  app.innerHTML = `
+  const flash = window._flash; window._flash = '';
+  app.innerHTML = `${flash ? `<div class="card flash-ok">${esc(flash)}</div>` : ''}
     <div class="card"><h2>Meu desempenho</h2>
       <p>${st.attempts.length} simulado(s) entregue(s) · aproveitamento médio <b>${avg}%</b></p>
       ${performanceCharts(st.attempts)}
       ${byDate(st.attempts).map(a => `<p>${esc(a.examTitle)} — <b>${a.hits}/${a.total}</b> (${pctOf(a.hits, a.total)}% · ${new Date(a.createdAt).toLocaleDateString('pt-BR')})</p>`).join('') || '<p class="muted">Nenhum simulado entregue ainda.</p>'}</div>
+    ${profileCardStudent(st.profile)}
+    ${checkinCardStudent(st.checkin)}
     ${schedulesCardStudent(st.schedules)}
     ${goalsCardStudent(st.goals)}
+    ${trainingsCardStudent(st.trainings, st.attempts)}
     ${materialsCardStudent(st.materials)}
     ${accordion('aluno-simulados', 'Simulados da mentoria',
       st.exams.length ? `${st.exams.length} simulado(s) · ${st.attempts.length} entregue(s)` : 'nenhum simulado',
@@ -221,11 +288,24 @@ async function student() {
       ${e.keyReleased ? '' : '<p class="muted">O gabarito para marcação ainda não foi liberado pelo mentor.</p>'}`,
       false, true)).join('') || '<p class="muted">Nenhum simulado liberado ainda.</p>'}`)}
     ${accordion('aluno-erros', 'Caderno de erros',
-      errors.length ? `${errors.length} item(ns) para revisar` : 'nada para revisar',
-      `${errors.length ? `<table><tr><th>Simulado</th><th>Questão</th><th>Matéria</th><th>Sua letra</th><th>Correta</th><th>Marcação</th></tr>
-      ${errors.map(i => `<tr><td>${esc(i.exam)}</td><td>${i.n}</td><td>${esc(i.subject)}</td><td>${esc(i.letter || '—')}</td><td>${esc(i.correct)}</td><td>${esc(i.confidence)}</td></tr>`).join('')}</table>`
-      : '<p class="muted">Nada aqui ainda. Erro, dúvida e chute caem neste caderno para revisão.</p>'}`)}`;
+      st.errorNotebook && st.errorNotebook.items.length
+        ? `${st.errorNotebook.items.length} item(ns) para revisar${st.errorNotebook.recurrentThemes.length ? ` · ${st.errorNotebook.recurrentThemes.length} tema(s) reincidente(s)` : ''}`
+        : 'nada para revisar',
+      errorNotebookBody(st.errorNotebook, 'aluno'))}`;
   window._exams = st.exams;
+  window._trainings = st.trainings || [];
+  const ckBtn = document.getElementById('saveCheckin');
+  if (ckBtn) ckBtn.onclick = async () => {
+    const msg = (text, ok) => { const el = document.getElementById('ckMsg'); el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'err'); };
+    try {
+      await post('/api/student/checkin', {
+        hours: document.getElementById('ckHours').value,
+        questions: document.getElementById('ckQuestions').value,
+      });
+      window._flash = 'Check diário lançado. Constância registrada, guerreiro!';
+      student();
+    } catch (e) { msg('Não foi possível lançar: ' + e.message, false); }
+  };
 }
 function markGrid(total, letters, onSubmit, labels) {
   const answers = Array.from({ length: total }, (_, i) => ({ n: i + 1, letter: '', confidence: 'certeza' }));
@@ -247,13 +327,37 @@ function markGrid(total, letters, onSubmit, labels) {
   document.getElementById('send').onclick = () => onSubmit(answers);
 }
 function showResult(a) {
+  const commented = (a.items || []).filter(i => i.explanation || i.origin);
   document.getElementById('result').innerHTML = `<h3>Resultado: ${a.hits}/${a.total} (${pctOf(a.hits, a.total)}%)</h3>
     ${subjectChart([a])}
     <table><tr><th>Matéria</th><th>Acertos</th></tr>
     ${Object.entries(a.bySubject).map(([s, v]) => `<tr><td>${esc(s)}</td><td>${v.hits}/${v.total}</td></tr>`).join('')}</table>
-    <p class="muted">Erro, dúvida e chute foram para o seu caderno de erros.</p>
-    <button onclick="boot()">Voltar aos simulados</button>`;
+    ${commented.length ? `<h3>Comentário das questões</h3>${commented.map(i => `<div class="sched-item">
+      <p><b>Questão ${i.n}</b> · ${esc(i.theme || i.subject)}${i.origin ? ` <span class="muted">· ${esc(i.origin)}${i.originType ? ' · questão ' + esc(i.originType) : ''}</span>` : ''}
+      <br>Sua letra: <b>${esc(i.letter || '—')}</b> · Correta: <b>${esc(i.correct)}</b> ${i.hit ? '<span class="ok">✓</span>' : '<span class="goal-late-text">✗</span>'}</p>
+      ${i.explanation ? `<p>${esc(i.explanation)}</p>` : ''}
+    </div>`).join('')}` : ''}
+    <p class="muted">Erro, dúvida e chute foram para o seu caderno de erros. Classifique o motivo de cada erro por lá.</p>
+    <button onclick="boot()">Voltar</button>`;
 }
+window.answerTraining = trainingId => {
+  const t = (window._trainings || []).find(x => x.id === trainingId);
+  if (!t) return alert('Treino não encontrado. Recarregue a página.');
+  const answers = t.questions.map(q => ({ questionId: q.id, letter: '', confidence: 'certeza' }));
+  app.innerHTML = `<div class="card"><h2>${esc(t.title)}</h2>
+    <p class="muted">Marque a letra e se foi certeza, dúvida ou chute. O comentário aparece depois da entrega.</p>
+    ${t.questions.map((q, i) => `<div style="border-bottom:1px solid #f0e8dc;padding:14px 0"><p><b>Q${i + 1}</b> · ${esc(q.subject)}${q.theme && q.theme !== q.subject ? ` · ${esc(q.theme)}` : ''}${q.origin ? ` <span class="muted">· ${esc(q.origin)}${q.originType ? ' · questão ' + esc(q.originType) : ''}</span>` : ''}</p><p>${esc(q.statement)}</p>
+      ${q.options.map((o, j) => `<p><button class="letter" data-i="${i}" data-l="${'ABCDE'[j]}">${'ABCDE'[j]}</button> ${esc(o)}</p>`).join('')}
+      ${['certeza', 'duvida', 'chute'].map(c => `<button class="conf ${c === 'certeza' ? 'on' : ''}" data-i="${i}" data-c="${c}">${c === 'duvida' ? 'dúvida' : c}</button>`).join(' ')}
+    </div>`).join('')}
+    <p style="margin-top:16px"><button id="send">Entregar e ver o comentário</button> <button class="ghost" onclick="boot()">Voltar</button></p><div id="result"></div></div>`;
+  app.querySelectorAll('.letter').forEach(b => b.onclick = () => { answers[b.dataset.i].letter = b.dataset.l; app.querySelectorAll(`.letter[data-i="${b.dataset.i}"]`).forEach(x => x.classList.toggle('on', x === b)); });
+  app.querySelectorAll('.conf').forEach(b => b.onclick = () => { answers[b.dataset.i].confidence = b.dataset.c; app.querySelectorAll(`.conf[data-i="${b.dataset.i}"]`).forEach(x => x.classList.toggle('on', x === b)); });
+  document.getElementById('send').onclick = async () => {
+    try { showResult(await post(`/api/student/trainings/${trainingId}/submit`, { answers })); }
+    catch (err) { alert(err.message); }
+  };
+};
 window.markKey = examId => {
   const e = window._exams.find(x => x.id === examId);
   markGrid(e.totalQuestions, e.alternatives, async answers => {
@@ -286,6 +390,11 @@ async function mentor() {
   const flash = window._flash; window._flash = '';
   app.innerHTML = `${flash ? `<div class="card flash-ok">${esc(flash)}</div>` : ''}
   <div class="card"><h2>Painel</h2><p>${st.students.length} aluno(s) · ${st.exams.length} simulado(s) · ${st.attempts.length} entrega(s)</p>
+    ${(() => { const active = st.students.filter(s => s.active);
+      const noToday = active.filter(s => s.checkin && s.checkin.missingToday);
+      const noYesterday = active.filter(s => s.checkin && s.checkin.missingYesterday);
+      return active.length ? `<p><b>Constância:</b> ${noToday.length ? `<span class="goal-late-text">sem check hoje:</span> ${noToday.map(s => esc(s.name)).join(', ')}` : '<span class="ok">todos lançaram o check de hoje.</span>'}
+      ${noYesterday.length ? `<br><span class="goal-late-text">Sem check ontem, cobrar:</span> ${noYesterday.map(s => esc(s.name)).join(', ')}` : ''}</p>` : ''; })()}
     ${st.attempts.slice(-8).reverse().map(a => { const s = st.students.find(x => x.id === a.studentId); return `<p>${esc(s ? s.name : 'Aluno')} — ${esc(a.examTitle)}: <b>${a.hits}/${a.total}</b></p>`; }).join('')}</div>
 
   ${accordion('mentor-mentorias', 'Mentorias por concurso', `${st.mentorias.length} mentoria(s)`,
@@ -297,13 +406,24 @@ async function mentor() {
 
   ${accordion('mentor-alunos', 'Alunos', `${st.students.length} aluno(s)`,
     `${st.students.map(s => { const mine = st.attempts.filter(a => a.studentId === s.id); const avg = mine.length ? pctOf(mine.reduce((x, a) => x + a.hits, 0), mine.reduce((x, a) => x + a.total, 0)) : null; return `<div style="border-bottom:1px solid #f0e8dc;padding:10px 0"><p><b>${esc(s.name)}</b> · ${esc((st.mentorias.find(m => m.id === s.mentoriaId) || {}).name || '')} ${s.active ? '' : '(acesso revogado)'}${avg === null ? '' : ` · média <b>${avg}%</b> em ${mine.length} entrega(s)`}${(() => { const gs = studentGoalSummary(st.goals, s); return gs.total ? ` · metas <b>${gs.pct}%</b> (${gs.done}/${gs.total})${gs.late ? ` · <span class="goal-late-text">${gs.late} atrasada(s)</span>` : ''}` : ''; })()}${(() => { const ss = studentScheduleSummary(st.schedules, s); return ss.total ? ` · cronograma <b>${ss.pct}%</b> (${ss.done}/${ss.total})` : ''; })()}
-      <button class="ghost" onclick="newCode('${s.id}')">Novo código</button>
+      <br>Constância na semana: <b>${s.checkin ? s.checkin.daysStudied : 0} dia(s)</b> · ${s.checkin ? s.checkin.totalHours : 0}h · ${s.checkin ? s.checkin.totalQuestions : 0} questões${s.checkin && s.checkin.missingToday ? ' · <span class="goal-late-text">sem check hoje</span>' : ''}
+      <br><button class="ghost" onclick="newCode('${s.id}')">Novo código</button>
       <button class="ghost" onclick="revoke('${s.id}')">Revogar</button></p>
-      <details><summary>Desempenho em gráfico</summary>${mine.length ? performanceCharts(mine) : '<p class="muted">Nenhum simulado entregue ainda.</p>'}</details></div>`; }).join('') || '<p class="muted">Nenhum aluno ainda.</p>'}
+      ${accordion('mentor-ficha-' + s.id, 'Ficha da semana zero', s.profile && s.profile.hoursPerDay ? esc(s.profile.hoursPerDay) + ' por dia' : 'a preencher', `
+        <label>Horas de estudo por dia</label><input id="pf-hours-${s.id}" value="${esc((s.profile || {}).hoursPerDay || '')}" placeholder="Ex.: 3 horas">
+        <label>Dias de estudo na semana</label><input id="pf-days-${s.id}" value="${esc((s.profile || {}).studyDays || '')}" placeholder="Ex.: segunda a sábado">
+        <label>Meta de acertos por disciplina</label><textarea id="pf-goals-${s.id}" rows="2" placeholder="Ex.: Português 12/15; Específicos 32/40">${esc((s.profile || {}).subjectGoals || '')}</textarea>
+        <button onclick="saveProfile('${s.id}')">Salvar ficha</button>`, false, true)}
+      ${accordion('mentor-erros-' + s.id, 'Caderno de erros', s.errorNotebook && s.errorNotebook.items.length ? s.errorNotebook.items.length + ' item(ns)' + (s.errorNotebook.recurrentThemes.length ? ' · ' + s.errorNotebook.recurrentThemes.length + ' tema(s) reincidente(s)' : '') : 'nada para revisar',
+        errorNotebookBody(s.errorNotebook, s.id), false, true)}
+      <details><summary>Desempenho em gráfico</summary>${mine.length ? performanceCharts(mine) : '<p class="muted">Nenhuma entrega ainda.</p>'}</details></div>`; }).join('') || '<p class="muted">Nenhum aluno ainda.</p>'}
     <div id="codeOut"></div>
     ${accordion('mentor-novo-aluno', 'Novo aluno', '', `
     <label>Nome do aluno</label><input id="sName">
     <label>Mentoria</label><select id="sMentoria">${mentOpts}</select>
+    <label>Horas de estudo por dia (ficha da semana zero)</label><input id="sHours" placeholder="Ex.: 3 horas">
+    <label>Dias de estudo na semana</label><input id="sDays" placeholder="Ex.: segunda a sábado">
+    <label>Meta de acertos por disciplina</label><textarea id="sGoals" rows="2" placeholder="Ex.: Português 12/15; Específicos 32/40"></textarea>
     <button id="addStudent">Cadastrar aluno e gerar código</button>`, false, true)}`)}
 
   ${accordion('mentor-metas', 'Metas da semana — lei seca e revisões', `${(st.goals || []).length} meta(s)`,
@@ -321,7 +441,9 @@ async function mentor() {
     <label>Mentoria</label><select id="gMentoria"><option value="">Todas</option>${mentOpts}</select>
     <label>Descrição / artigos</label><textarea id="gDesc" rows="2" placeholder="Ex.: arts. 5º e 144 da CF/88, leitura diária com bizu"></textarea>
     <label>Prazo</label><input id="gDue" type="date">
-    <button id="addGoal">Lançar meta</button>`, false, true)}`)}
+    <label class="check-line"><input type="checkbox" id="gRevisions" checked> Gerar revisões automáticas 24h, 7d e 30d a partir do prazo</label>
+    <button id="addGoal">Lançar meta</button>
+    <p class="msg" id="gMsg"></p>`, false, true)}`)}
 
   ${accordion('mentor-cronogramas', 'Cronogramas semanais', `${(st.schedules || []).length} cronograma(s)`,
     `${(st.schedules || []).map(sc => accordion('mentor-crono-' + sc.id, esc(sc.title),
@@ -349,6 +471,7 @@ async function mentor() {
         <label>Disciplina / conteúdo</label><input id="ns-content-${sc.id}" placeholder="Ex.: Direito Constitucional — art. 144 da CF/88">
         <label>Tipo</label><select id="ns-type-${sc.id}">${typeOpts('Lei seca')}</select>
         <label>Tempo sugerido (opcional)</label><input id="ns-time-${sc.id}" placeholder="Ex.: 40 min">
+        <label class="check-line"><input type="checkbox" id="ns-revisions-${sc.id}" checked> Gerar revisões 24h, 7d e 30d se for Teoria ou Lei seca</label>
         <button onclick="addSchedItem('${sc.id}')">Adicionar item</button>
       </details>
       <details><summary>Editar cronograma</summary>
@@ -361,6 +484,8 @@ async function mentor() {
     ${accordion('mentor-novo-cronograma', 'Novo cronograma', '', `
     <label>Título do cronograma</label><input id="scTitle" value="Cronograma da semana">
     <label>Mentoria</label><select id="scMentoria"><option value="">Todas</option>${mentOpts}</select>
+    <label>Segunda-feira da semana (data base das revisões)</label><input id="scStart" type="date">
+    <label class="check-line"><input type="checkbox" id="scRevisions" checked> Gerar revisões automáticas 24h, 7d e 30d dos itens de Teoria e Lei seca</label>
     <p class="muted">Monte item por item: escolha o dia e o tipo, escreva o conteúdo e toque em Adicionar item. Depois toque em Criar cronograma.</p>
     <label>Dia</label><select id="scDay">${dayOpts('Segunda')}</select>
     <label>Tipo</label><select id="scType">${typeOpts('Lei seca')}</select>
@@ -389,6 +514,35 @@ async function mentor() {
     <label>Arquivo em PDF (máximo de 20 MB)</label><input type="file" accept="application/pdf" id="matFile">
     <button id="addMaterial">Enviar material</button>
     <p class="msg" id="matMsg"></p>`, false, true)}`)}
+
+  ${accordion('mentor-treinos', 'Treino diário de questões comentadas', `${(st.trainings || []).length} bloco(s)`,
+    `${(st.trainings || []).map(t => accordion('mentor-treino-' + t.id, esc(t.title),
+      `${t.questions.length} questão(ões) · ${t.attempts} entrega(s)`,
+      `<p class="muted">${esc(t.mentoriaId ? ((st.mentorias.find(m => m.id === t.mentoriaId) || {}).name || '') : 'Todas as mentorias')}</p>
+       ${t.questions.map((q, i) => `<div class="sched-item"><p><b>Q${i + 1}</b> · ${esc(q.subject)}${q.theme && q.theme !== q.subject ? ` · ${esc(q.theme)}` : ''}${q.origin ? ` <span class="muted">· ${esc(q.origin)}${q.originType ? ' · questão ' + esc(q.originType) : ''}</span>` : ''}</p>
+       <p>${esc(q.statement)}</p><p class="muted">Correta: <b>${esc(q.correct)}</b>${q.explanation ? ' · ' + esc(q.explanation) : ''}</p></div>`).join('')}
+       <button class="ghost" onclick="deleteTraining('${t.id}')">Excluir treino</button>`,
+      false, true)).join('') || '<p class="muted">Nenhum treino lançado ainda.</p>'}
+    ${accordion('mentor-novo-treino', 'Novo treino do dia', '', `
+    <label>Título do bloco</label><input id="trTitle" placeholder="Ex.: Treino do dia — Direito Constitucional">
+    <label>Mentoria</label><select id="trMentoria"><option value="">Todas</option>${mentOpts}</select>
+    <p class="muted">Monte questão por questão no formulário. O comentário só aparece para o aluno depois da entrega.</p>
+    <label>Disciplina</label><input id="trSubject" placeholder="Ex.: Direito Constitucional">
+    <label>Tema</label><input id="trTheme" placeholder="Ex.: Segurança pública, art. 144 da CF/88">
+    <label>Enunciado</label><textarea id="trStatement" rows="3"></textarea>
+    <label>Alternativa A</label><input id="trOptA">
+    <label>Alternativa B</label><input id="trOptB">
+    <label>Alternativa C</label><input id="trOptC">
+    <label>Alternativa D</label><input id="trOptD">
+    <label>Alternativa E (opcional)</label><input id="trOptE">
+    <label>Letra correta</label><select id="trCorrect"><option>A</option><option>B</option><option>C</option><option>D</option><option>E</option></select>
+    <label>Comentário da questão</label><textarea id="trExplanation" rows="3" placeholder="Explique a regra e a pegadinha da banca"></textarea>
+    <label>Origem (banca, concurso e ano, opcional)</label><input id="trOrigin" placeholder="Ex.: FSADU, GCM São Luís Gonzaga, 2024">
+    <label>Questão real ou adaptada</label><select id="trOriginType"><option value="">Não informar</option><option value="real">Real</option><option value="adaptada">Adaptada</option></select>
+    <button class="dark" id="addDraftQuestion">Adicionar questão ao bloco</button>
+    <div id="trDraft"></div>
+    <button id="addTraining">Lançar treino do dia</button>
+    <p class="msg" id="trMsg"></p>`, false, true)}`)}
 
   ${accordion('mentor-disciplinas', 'Disciplinas', `${st.subjects.length} disciplina(s)`,
     `<p>${st.subjects.map(s => esc(s.name)).join(' · ') || '<span class="muted">Nenhuma ainda.</span>'}</p>
@@ -422,7 +576,8 @@ async function mentor() {
   const v = id => document.getElementById(id).value.trim();
   document.getElementById('addMentoria').onclick = async () => { await post('/api/mentor/mentorias', { name: v('mName'), banca: v('mBanca'), examDate: v('mDate') }); mentor(); };
   document.getElementById('addStudent').onclick = async () => {
-    const r = await post('/api/mentor/students', { name: v('sName'), mentoriaId: v('sMentoria') });
+    const r = await post('/api/mentor/students', { name: v('sName'), mentoriaId: v('sMentoria'),
+      profile: { hoursPerDay: v('sHours'), studyDays: v('sDays'), subjectGoals: v('sGoals') } });
     document.getElementById('codeOut').innerHTML = `<p class="ok">Código de ${esc(r.student.name)} (mostrado uma única vez, entregue ao aluno): <code>${esc(r.code)}</code></p>`;
     setTimeout(mentor, 60000);
   };
@@ -457,11 +612,13 @@ async function mentor() {
       const sc = await post('/api/mentor/schedules', {
         title: v('scTitle') || 'Cronograma da semana',
         mentoriaId: v('scMentoria') || null,
+        startDate: v('scStart'),
+        generateRevisions: document.getElementById('scRevisions').checked,
         items: window._schedDraft,
         itemsText: v('scItems'),
       });
       window._schedDraft = [];
-      window._flash = `Cronograma "${sc.title}" criado com ${sc.totalItems} item(ns). O aluno já pode ver e marcar o que cumpriu.`;
+      window._flash = `Cronograma "${sc.title}" criado com ${sc.totalItems} item(ns).${sc.revisions && sc.revisions.length ? ` ${sc.revisions.length} revisão(ões) automática(s) gerada(s) em Metas.` : ''} O aluno já pode ver e marcar o que cumpriu.`;
       mentor();
     } catch (e) { scMsg('Não foi possível criar o cronograma: ' + e.message, false); }
   };
@@ -482,12 +639,75 @@ async function mentor() {
     } catch (e) { msg('Não foi possível enviar o material: ' + e.message, false); }
   };
   document.getElementById('addGoal').onclick = async () => {
-    if (!v('gTitle')) return alert('Informe o título da meta.');
-    await post('/api/mentor/goals', { title: v('gTitle'), type: v('gType'), mentoriaId: v('gMentoria') || null, description: v('gDesc'), dueDate: v('gDue') });
-    mentor();
+    const msg = (text, ok) => { const el = document.getElementById('gMsg'); el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'err'); };
+    if (!v('gTitle')) return msg('Informe o título da meta.', false);
+    try {
+      const g = await post('/api/mentor/goals', { title: v('gTitle'), type: v('gType'), mentoriaId: v('gMentoria') || null,
+        description: v('gDesc'), dueDate: v('gDue'), generateRevisions: document.getElementById('gRevisions').checked });
+      window._flash = `Meta "${g.title}" lançada.${g.revisions && g.revisions.length ? ` Revisões automáticas geradas: ${g.revisions.map(r => r.type + ' (' + fmtDate(r.dueDate) + ')').join(' · ')}.` : ''}`;
+      mentor();
+    } catch (e) { msg('Não foi possível lançar a meta: ' + e.message, false); }
+  };
+  window._trainingDraft = window._trainingDraft || [];
+  const trMsg = (text, ok) => { const el = document.getElementById('trMsg'); el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'err'); };
+  const renderTrainingDraft = () => {
+    const box = document.getElementById('trDraft');
+    box.innerHTML = window._trainingDraft.length
+      ? `<p><b>Questões do bloco (${window._trainingDraft.length}):</b></p>` + window._trainingDraft.map((q, idx) => `<div class="sched-item draft-item">
+          <p><b>Q${idx + 1}</b> · ${esc(q.subject)}${q.theme && q.theme !== q.subject ? ' · ' + esc(q.theme) : ''} · correta <b>${esc(q.correct)}</b><br>${esc(q.statement)}</p>
+          <button class="ghost" onclick="removeDraftQuestion(${idx})">Remover</button></div>`).join('')
+      : '<p class="muted">Nenhuma questão adicionada ainda.</p>';
+  };
+  window._renderTrainingDraft = renderTrainingDraft;
+  renderTrainingDraft();
+  document.getElementById('addDraftQuestion').onclick = () => {
+    const options = ['trOptA', 'trOptB', 'trOptC', 'trOptD', 'trOptE'].map(x => v(x));
+    while (options.length && !options[options.length - 1]) options.pop();
+    if (!v('trStatement')) return trMsg('Escreva o enunciado da questão.', false);
+    if (options.length < 4 || options.some(o => !o)) return trMsg('Preencha pelo menos as alternativas de A a D, sem deixar alternativa vazia no meio.', false);
+    if (!'ABCDE'.slice(0, options.length).includes(v('trCorrect'))) return trMsg('A letra correta precisa estar dentro das alternativas preenchidas.', false);
+    if (!v('trExplanation')) return trMsg('Escreva o comentário da questão: é o coração do treino diário.', false);
+    window._trainingDraft.push({
+      subject: v('trSubject') || 'Geral', theme: v('trTheme'), statement: v('trStatement'),
+      options, correct: v('trCorrect'), explanation: v('trExplanation'),
+      origin: v('trOrigin'), originType: v('trOriginType'),
+    });
+    ['trTheme', 'trStatement', 'trOptA', 'trOptB', 'trOptC', 'trOptD', 'trOptE', 'trExplanation', 'trOrigin']
+      .forEach(x => { document.getElementById(x).value = ''; });
+    renderTrainingDraft();
+    trMsg('Questão adicionada ao bloco. Adicione outra ou lance o treino do dia.', true);
+  };
+  document.getElementById('addTraining').onclick = async () => {
+    if (!window._trainingDraft.length) return trMsg('Adicione pelo menos uma questão ao bloco antes de lançar.', false);
+    try {
+      const t = await post('/api/mentor/trainings', {
+        title: v('trTitle') || 'Treino diário de questões comentadas',
+        mentoriaId: v('trMentoria') || null, questions: window._trainingDraft,
+      });
+      window._trainingDraft = [];
+      window._flash = `Treino "${t.title}" lançado com ${t.questions.length} questão(ões) comentada(s). O aluno já pode responder.`;
+      mentor();
+    } catch (e) { trMsg('Não foi possível lançar o treino: ' + e.message, false); }
   };
 }
 window.removeDraftItem = idx => { (window._schedDraft || []).splice(idx, 1); if (window._renderDraft) window._renderDraft(); };
+window.saveProfile = async studentId => {
+  try {
+    await post(`/api/mentor/students/${studentId}/profile`, {
+      hoursPerDay: document.getElementById('pf-hours-' + studentId).value.trim(),
+      studyDays: document.getElementById('pf-days-' + studentId).value.trim(),
+      subjectGoals: document.getElementById('pf-goals-' + studentId).value.trim(),
+    });
+    window._flash = 'Ficha da semana zero salva.';
+    mentor();
+  } catch (e) { alert(e.message); }
+};
+window.deleteTraining = async id => {
+  if (!confirm('Excluir este treino para todos os alunos?')) return;
+  try { await post(`/api/mentor/trainings/${id}/delete`); window._flash = 'Treino excluído.'; mentor(); }
+  catch (e) { alert(e.message); }
+};
+window.removeDraftQuestion = idx => { (window._trainingDraft || []).splice(idx, 1); if (window._renderTrainingDraft) window._renderTrainingDraft(); };
 window.deleteMaterial = async id => {
   if (!confirm('Excluir este material para todos os alunos?')) return;
   try { await post(`/api/mentor/materials/${id}/delete`); window._flash = 'Material excluído.'; mentor(); }
@@ -498,11 +718,13 @@ window.addSchedItem = async scheduleId => {
   const content = document.getElementById('ns-content-' + scheduleId).value.trim();
   if (!content) return alert('Informe a disciplina ou o conteúdo do item.');
   try {
-    await post(`/api/mentor/schedules/${scheduleId}/items`, {
+    const sc = await post(`/api/mentor/schedules/${scheduleId}/items`, {
       day: document.getElementById('ns-day-' + scheduleId).value,
       type: document.getElementById('ns-type-' + scheduleId).value,
       content, time: document.getElementById('ns-time-' + scheduleId).value.trim(),
+      generateRevisions: document.getElementById('ns-revisions-' + scheduleId).checked,
     });
+    window._flash = `Item adicionado ao cronograma.${sc.revisions && sc.revisions.length ? ` Revisões geradas: ${sc.revisions.map(r => r.type + ' (' + fmtDate(r.dueDate) + ')').join(' · ')}.` : ''}`;
     mentor();
   } catch (e) { alert(e.message); }
 };
