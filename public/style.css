@@ -64,3 +64,10 @@ code{background:#fff7ed;border:1px dashed #f97316;padding:4px 10px;border-radius
 .sched-item details{margin-top:8px}
 .sched-item summary{cursor:pointer;font-weight:700}
 @media (max-width:560px){.sched-item{padding:12px}.sched-item button{width:100%;margin:4px 0}}
+
+/* Materiais e formulário simples de cronograma */
+.msg{min-height:20px;font-weight:600;margin:10px 0 0}
+.flash-ok{border-left:6px solid #15803d;font-weight:700}
+.draft-item{display:flex;gap:10px;align-items:center;justify-content:space-between}
+.draft-item p{flex:1}
+@media (max-width:560px){.draft-item{flex-direction:column;align-items:stretch}.draft-item button{width:100%}}

@@ -151,6 +151,17 @@ function studentScheduleSummary(schedules, student) {
   return { total, done, pct: total ? Math.round(100 * done / total) : null };
 }
 
+/* ---------------- MATERIAIS DE LEI SECA E RESUMOS ---------------- */
+const fmtSize = n => n ? (n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB') : '';
+function materialsCardStudent(materials) {
+  const list = materials || [];
+  return `<div class="card"><h2>Materiais de lei seca e resumos para revisão</h2>
+    ${list.length ? list.map(m => `<div class="sched-item">
+      <p><span class="goal-badge">${esc(m.type)}</span> <b>${esc(m.title)}</b>${m.size ? ` <span class="muted">· ${fmtSize(m.size)}</span>` : ''}</p>
+      <p>📄 <a href="/api/materials/${m.id}">Baixar ${esc(m.name)}</a></p>
+    </div>`).join('') : '<p class="muted">Nenhum material lançado ainda. O mentor coloca aqui os PDFs de lei seca e os resumos para revisão.</p>'}
+  </div>`;
+}
 function headerWho(text) {
   who.innerHTML = `<span>${esc(text)}</span> <button class="ghost" id="out">Sair</button>`;
   document.getElementById('out').onclick = async () => { await post('/api/logout'); boot(); };
@@ -169,6 +180,7 @@ async function student() {
       ${byDate(st.attempts).map(a => `<p>${esc(a.examTitle)} — <b>${a.hits}/${a.total}</b> (${pctOf(a.hits, a.total)}% · ${new Date(a.createdAt).toLocaleDateString('pt-BR')})</p>`).join('') || '<p class="muted">Nenhum simulado entregue ainda.</p>'}</div>
     ${schedulesCardStudent(st.schedules)}
     ${goalsCardStudent(st.goals)}
+    ${materialsCardStudent(st.materials)}
     <h2>Simulados da mentoria</h2>
     <p class="muted">Responda no tempo da banca, sem pausar, marcando certeza, dúvida ou chute. O gabarito comentado aparece depois da entrega.</p>
     ${st.exams.map(e => `<div class="card"><h3>${esc(e.title)}</h3>
@@ -242,7 +254,8 @@ async function mentor() {
   const st = await api('/api/mentor/state');
   headerWho('Área do mentor');
   const mentOpts = st.mentorias.map(m => `<option value="${m.id}">${esc(m.name)}</option>`).join('');
-  app.innerHTML = `
+  const flash = window._flash; window._flash = '';
+  app.innerHTML = `${flash ? `<div class="card flash-ok">${esc(flash)}</div>` : ''}
   <div class="card"><h2>Painel</h2><p>${st.students.length} aluno(s) · ${st.exams.length} simulado(s) · ${st.attempts.length} entrega(s)</p>
     ${st.attempts.slice(-8).reverse().map(a => { const s = st.students.find(x => x.id === a.studentId); return `<p>${esc(s ? s.name : 'Aluno')} — ${esc(a.examTitle)}: <b>${a.hits}/${a.total}</b></p>`; }).join('')}</div>
 
@@ -313,11 +326,36 @@ async function mentor() {
       </details>
       <button class="ghost" onclick="deleteSchedule('${sc.id}')">Excluir cronograma</button>
     </div>`).join('') || '<p class="muted">Nenhum cronograma lançado ainda.</p>'}
-    <label>Título do cronograma</label><input id="scTitle" placeholder="Semana 1 — 09 a 15/01">
+    <h3 class="sched-day">Novo cronograma</h3>
+    <label>Título do cronograma</label><input id="scTitle" value="Cronograma da semana">
     <label>Mentoria</label><select id="scMentoria"><option value="">Todas</option>${mentOpts}</select>
-    <label>Itens iniciais (opcional, um por linha: Dia | Tipo | Conteúdo | Tempo)</label>
-    <textarea id="scItems" rows="4" placeholder="Segunda | Lei seca | CF/88 — art. 144 | 40 min&#10;Terça | Questões comentadas | Português — interpretação | 1h"></textarea>
-    <button id="addSchedule">Criar cronograma</button></div>
+    <p class="muted">Monte item por item: escolha o dia e o tipo, escreva o conteúdo e toque em Adicionar item. Depois toque em Criar cronograma.</p>
+    <label>Dia</label><select id="scDay">${dayOpts('Segunda')}</select>
+    <label>Tipo</label><select id="scType">${typeOpts('Lei seca')}</select>
+    <label>Conteúdo</label><input id="scContent" placeholder="Ex.: Arts. 144 da CF/88">
+    <label>Tempo (opcional)</label><input id="scTime" placeholder="Ex.: 20 min">
+    <button class="dark" id="addDraftItem">Adicionar item</button>
+    <div id="scDraft"></div>
+    <details><summary>Colar texto livre (opcional)</summary>
+      <p class="muted">Também aceita texto corrido, por exemplo: Segunda - Lei Seca - Arts. 144 da CF/88 (20 min). Terça - Doutrina - 1h30min.</p>
+      <textarea id="scItems" rows="3" placeholder="Segunda - Lei Seca - Arts. 144 da CF/88 (20 min). Terça - Doutrina - 1h30min."></textarea>
+    </details>
+    <button id="addSchedule">Criar cronograma</button>
+    <p class="msg" id="scMsg"></p></div>
+
+  <div class="card"><h2>Materiais de lei seca e resumos para revisão</h2>
+    ${(st.materials || []).map(m => `<div class="sched-item">
+      <p><span class="goal-badge">${esc(m.type)}</span> <b>${esc(m.title)}</b>
+      <span class="muted">${esc(m.mentoriaId ? ((st.mentorias.find(x => x.id === m.mentoriaId) || {}).name || '') : 'Todas as mentorias')}${m.size ? ` · ${fmtSize(m.size)}` : ''}</span></p>
+      <p>📄 <a href="/api/materials/${m.id}">${esc(m.name)}</a></p>
+      <button class="ghost" onclick="deleteMaterial('${m.id}')">Excluir material</button>
+    </div>`).join('') || '<p class="muted">Nenhum material enviado ainda.</p>'}
+    <label>Título do material</label><input id="matTitle" placeholder="Ex.: Lei seca — CF/88, artigos mais cobrados">
+    <label>Tipo</label><select id="matType"><option>Lei seca</option><option>Resumo para revisão</option><option>Outro</option></select>
+    <label>Mentoria</label><select id="matMentoria"><option value="">Todas</option>${mentOpts}</select>
+    <label>Arquivo em PDF (máximo de 20 MB)</label><input type="file" accept="application/pdf" id="matFile">
+    <button id="addMaterial">Enviar material</button>
+    <p class="msg" id="matMsg"></p></div>
 
   <div class="card"><h2>Disciplinas</h2>
     <p>${st.subjects.map(s => esc(s.name)).join(' · ') || '<span class="muted">Nenhuma ainda.</span>'}</p>
@@ -358,16 +396,55 @@ async function mentor() {
     await post('/api/mentor/exams', { title: v('eTitle'), mentoriaId: v('eMentoria') || null, totalQuestions: v('eTotal'), alternatives: v('eAlt'), minutes: v('eMin') });
     mentor();
   };
+  window._schedDraft = window._schedDraft || [];
+  const scMsg = (text, ok) => { const el = document.getElementById('scMsg'); el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'err'); };
+  const renderDraft = () => {
+    const box = document.getElementById('scDraft');
+    box.innerHTML = window._schedDraft.length
+      ? `<p><b>Itens do cronograma (${window._schedDraft.length}):</b></p>` + window._schedDraft.map((i, idx) => `<div class="sched-item draft-item">
+          <p><b>${esc(i.day)}</b> · <span class="goal-badge">${esc(i.type)}</span> ${esc(i.content)}${i.time ? ` <span class="muted">· ${esc(i.time)}</span>` : ''}</p>
+          <button class="ghost" onclick="removeDraftItem(${idx})">Remover</button></div>`).join('')
+      : '<p class="muted">Nenhum item adicionado ainda.</p>';
+  };
+  window._renderDraft = renderDraft;
+  renderDraft();
+  document.getElementById('addDraftItem').onclick = () => {
+    const content = v('scContent');
+    if (!content) return scMsg('Escreva o conteúdo do item antes de adicionar.', false);
+    window._schedDraft.push({ day: v('scDay'), type: v('scType'), content, time: v('scTime') });
+    document.getElementById('scContent').value = '';
+    document.getElementById('scTime').value = '';
+    renderDraft();
+    scMsg('Item adicionado. Adicione outro item ou toque em Criar cronograma.', true);
+  };
   document.getElementById('addSchedule').onclick = async () => {
-    if (!v('scTitle')) return alert('Informe o título do cronograma.');
-    const items = v('scItems').split('\n').map(l => l.trim()).filter(Boolean).map(l => {
-      const parts = l.split('|').map(x => x.trim());
-      return { day: parts[0] || '', type: parts[1] || 'Outra', content: parts[2] || '', time: parts[3] || '' };
-    });
     try {
-      await post('/api/mentor/schedules', { title: v('scTitle'), mentoriaId: v('scMentoria') || null, items });
+      const sc = await post('/api/mentor/schedules', {
+        title: v('scTitle') || 'Cronograma da semana',
+        mentoriaId: v('scMentoria') || null,
+        items: window._schedDraft,
+        itemsText: v('scItems'),
+      });
+      window._schedDraft = [];
+      window._flash = `Cronograma "${sc.title}" criado com ${sc.totalItems} item(ns). O aluno já pode ver e marcar o que cumpriu.`;
       mentor();
-    } catch (e) { alert(e.message); }
+    } catch (e) { scMsg('Não foi possível criar o cronograma: ' + e.message, false); }
+  };
+  document.getElementById('addMaterial').onclick = async () => {
+    const msg = (text, ok) => { const el = document.getElementById('matMsg'); el.textContent = text; el.className = 'msg ' + (ok ? 'ok' : 'err'); };
+    const f = document.getElementById('matFile').files[0];
+    if (!f) return msg('Escolha o arquivo em PDF para enviar.', false);
+    if (!/\.pdf$/i.test(f.name)) return msg('Envie um arquivo em PDF válido.', false);
+    if (f.size > 20 * 1024 * 1024) return msg('Arquivo muito grande. O limite é de 20 MB por material.', false);
+    try {
+      msg('Enviando material, aguarde...', true);
+      const base64 = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result.split(',')[1]); r.readAsDataURL(f); });
+      const m = await post('/api/mentor/materials', {
+        title: v('matTitle'), type: v('matType'), mentoriaId: v('matMentoria') || null, name: f.name, base64,
+      });
+      window._flash = `Material "${m.title}" enviado. O aluno já pode baixar.`;
+      mentor();
+    } catch (e) { msg('Não foi possível enviar o material: ' + e.message, false); }
   };
   document.getElementById('addGoal').onclick = async () => {
     if (!v('gTitle')) return alert('Informe o título da meta.');
@@ -375,6 +452,12 @@ async function mentor() {
     mentor();
   };
 }
+window.removeDraftItem = idx => { (window._schedDraft || []).splice(idx, 1); if (window._renderDraft) window._renderDraft(); };
+window.deleteMaterial = async id => {
+  if (!confirm('Excluir este material para todos os alunos?')) return;
+  try { await post(`/api/mentor/materials/${id}/delete`); window._flash = 'Material excluído.'; mentor(); }
+  catch (e) { alert(e.message); }
+};
 window.deleteGoal = async id => { if (confirm('Excluir esta meta para todos os alunos?')) { await post(`/api/mentor/goals/${id}/delete`); mentor(); } };
 window.addSchedItem = async scheduleId => {
   const content = document.getElementById('ns-content-' + scheduleId).value.trim();
@@ -427,6 +510,7 @@ window.saveKey = async examId => {
 window.uploadMat = async examId => {
   const f = document.getElementById('file-' + examId).files[0];
   if (!f) return alert('Escolha o PDF.');
+  if (f.size > 20 * 1024 * 1024) return alert('Arquivo muito grande. O limite é de 20 MB por material.');
   const base64 = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result.split(',')[1]); r.readAsDataURL(f); });
   await post(`/api/mentor/exams/${examId}/materials`, { kind: document.getElementById('kind-' + examId).value, name: f.name, base64 });
   alert('PDF enviado. O aluno já pode baixar.'); mentor();
