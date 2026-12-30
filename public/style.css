@@ -71,3 +71,19 @@ code{background:#fff7ed;border:1px dashed #f97316;padding:4px 10px;border-radius
 .draft-item{display:flex;gap:10px;align-items:center;justify-content:space-between}
 .draft-item p{flex:1}
 @media (max-width:560px){.draft-item{flex-direction:column;align-items:stretch}.draft-item button{width:100%}}
+
+/* Menus suspensos (acordeão) */
+details.acc{padding:0;overflow:hidden}
+details.acc>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:18px;min-height:56px;-webkit-tap-highlight-color:transparent}
+details.acc>summary::-webkit-details-marker{display:none}
+.acc-title{font-size:20px;font-weight:800;flex:1;overflow-wrap:anywhere}
+.acc-sum{color:#78716c;font-size:14px;font-weight:600;text-align:right}
+.acc-arrow{color:#f97316;font-size:22px;font-weight:800;transition:transform .2s;flex:none}
+details.acc[open]>summary .acc-arrow{transform:rotate(180deg)}
+details.acc[open]>summary{border-bottom:2px solid #f97316}
+.acc-body{padding:6px 18px 18px}
+details.acc-sub{background:#fffdf9;border:1px solid #e7ded2;border-left:6px solid #f97316;border-radius:14px;margin:12px 0}
+details.acc-sub>summary{padding:14px}
+details.acc-sub .acc-title{font-size:16px}
+details.acc-sub .acc-body{padding:4px 14px 14px}
+@media (max-width:560px){details.acc>summary{padding:16px 14px}.acc-body{padding:4px 14px 16px}.acc-title{font-size:18px}.acc-sum{font-size:13px}}

@@ -9,6 +9,27 @@ async function api(path, opts = {}) {
 }
 const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
 
+/* ---------------- MENUS SUSPENSOS (ACORDEÃO) ---------------- */
+function accState() {
+  try { return JSON.parse(sessionStorage.getItem('lj-acc') || '{}'); } catch { return {}; }
+}
+function accIsOpen(id, openDefault) {
+  const state = accState();
+  return Object.prototype.hasOwnProperty.call(state, id) ? !!state[id] : !!openDefault;
+}
+window.saveAcc = el => {
+  try {
+    const state = accState();
+    state[el.dataset.acc] = el.open;
+    sessionStorage.setItem('lj-acc', JSON.stringify(state));
+  } catch { /* sem armazenamento, o menu apenas não persiste */ }
+};
+function accordion(id, title, summary, body, openDefault = false, sub = false) {
+  return `<details class="acc${sub ? ' acc-sub' : ' card'}" data-acc="${id}"${accIsOpen(id, openDefault) ? ' open' : ''} ontoggle="saveAcc(this)">
+    <summary><span class="acc-title">${title}</span>${summary ? `<span class="acc-sum">${summary}</span>` : ''}<span class="acc-arrow" aria-hidden="true">▾</span></summary>
+    <div class="acc-body">${body}</div></details>`;
+}
+
 async function boot() {
   const me = await api('/api/me');
   if (me.role === 'mentor') return mentor();
@@ -91,8 +112,9 @@ function goalsCardStudent(goals) {
   const overdue = list.filter(g => g.overdue);
   const pending = list.filter(g => !g.done);
   const pct = list.length ? Math.round(100 * done / list.length) : 0;
-  return `<div class="card"><h2>Metas da semana — lei seca e revisões</h2>
-    ${list.length ? `<p><b>${done}/${list.length}</b> meta(s) cumprida(s) · <b>${pct}%</b>${overdue.length ? ` · <span class="goal-late-text">${overdue.length} atrasada(s)</span>` : ''}</p>
+  return accordion('aluno-metas', 'Metas da semana — lei seca e revisões',
+    list.length ? `${done}/${list.length} cumprida(s) · ${pct}%${overdue.length ? ` · ${overdue.length} atrasada(s)` : ''}` : 'nenhuma meta',
+    `${list.length ? `<p><b>${done}/${list.length}</b> meta(s) cumprida(s) · <b>${pct}%</b>${overdue.length ? ` · <span class="goal-late-text">${overdue.length} atrasada(s)</span>` : ''}</p>
     <div class="hbar-track"><div class="hbar-fill" style="width:${Math.max(pct, 2)}%"></div></div>
     ${pending.length ? `<p class="muted">Falta cumprir: ${pending.map(g => esc(g.title)).join(' · ')}</p>` : '<p class="ok">Todas as metas cumpridas. Constância, guerreiro!</p>'}
     ${list.map(g => `<div class="goal${g.overdue ? ' overdue' : ''}${g.done ? ' done' : ''}">
@@ -100,8 +122,7 @@ function goalsCardStudent(goals) {
       ${g.description ? `<p>${esc(g.description)}</p>` : ''}
       <p class="muted">Prazo: ${fmtDate(g.dueDate)}</p>
       <button class="${g.done ? 'ghost' : ''}" onclick="toggleGoal('${g.id}', ${g.done ? 'false' : 'true'})">${g.done ? 'Desmarcar' : 'Marcar cumprida'}</button>
-    </div>`).join('')}` : '<p class="muted">Nenhuma meta lançada ainda. O mentor lança as metas de lei seca e revisões da semana aqui.</p>'}
-  </div>`;
+    </div>`).join('')}` : '<p class="muted">Nenhuma meta lançada ainda. O mentor lança as metas de lei seca e revisões da semana aqui.</p>'}`);
 }
 window.toggleGoal = async (goalId, done) => {
   try { await post(`/api/student/goals/${goalId}/toggle`, { done }); student(); }
@@ -121,10 +142,12 @@ const dayOpts = sel => SCHED_DAYS.map(d => `<option${d === sel ? ' selected' : '
 const typeOpts = sel => SCHED_TYPES.map(t => `<option${t === sel ? ' selected' : ''}>${t}</option>`).join('');
 function schedulesCardStudent(schedules) {
   const list = schedules || [];
-  if (!list.length) return `<div class="card"><h2>Cronograma semanal</h2>
-    <p class="muted">Nenhum cronograma lançado ainda. O mentor consigna aqui o cronograma da semana para você acompanhar e marcar o que cumpriu.</p></div>`;
-  return list.map(sc => `<div class="card"><h2>Cronograma semanal — ${esc(sc.title)}</h2>
-    <p><b>${sc.doneCount}/${sc.totalItems}</b> item(ns) cumprido(s) · <b>${sc.pct}%</b> da semana</p>
+  if (!list.length) return accordion('aluno-cronogramas', 'Cronograma semanal', 'nenhum cronograma',
+    '<p class="muted">Nenhum cronograma lançado ainda. O mentor consigna aqui o cronograma da semana para você acompanhar e marcar o que cumpriu.</p>');
+  const latest = list[list.length - 1];
+  const body = list.map((sc, idx) => accordion('aluno-crono-' + sc.id,
+    esc(sc.title), `${sc.doneCount}/${sc.totalItems} · ${sc.pct}%`,
+    `<p><b>${sc.doneCount}/${sc.totalItems}</b> item(ns) cumprido(s) · <b>${sc.pct}%</b> da semana</p>
     <div class="hbar-track"><div class="hbar-fill" style="width:${Math.max(sc.pct, 2)}%"></div></div>
     ${sc.totalItems && sc.doneCount === sc.totalItems ? '<p class="ok">Semana completa. Constância, guerreiro!</p>' : ''}
     ${SCHED_DAYS.map(day => {
@@ -134,8 +157,10 @@ function schedulesCardStudent(schedules) {
         <p><span class="goal-badge">${esc(i.type)}</span> <b>${esc(i.content)}</b>${i.time ? ` <span class="muted">· ${esc(i.time)}</span>` : ''}${i.done ? ' <span class="ok">✓ cumprido</span>' : ''}</p>
         <button class="${i.done ? 'ghost' : ''}" onclick="toggleSchedItem('${sc.id}','${i.id}',${i.done ? 'false' : 'true'})">${i.done ? 'Desmarcar' : 'Marcar cumprido'}</button>
       </div>`).join('')}`;
-    }).join('') || '<p class="muted">Cronograma sem itens ainda.</p>'}
-  </div>`).join('');
+    }).join('') || '<p class="muted">Cronograma sem itens ainda.</p>'}`,
+    idx === list.length - 1, true)).join('');
+  return accordion('aluno-cronogramas', 'Cronogramas semanais',
+    `${list.length} cronograma(s) · atual ${latest.pct}%`, body, true);
 }
 window.toggleSchedItem = async (scheduleId, itemId, done) => {
   try { await post(`/api/student/schedules/${scheduleId}/items/${itemId}/toggle`, { done }); student(); }
@@ -155,12 +180,12 @@ function studentScheduleSummary(schedules, student) {
 const fmtSize = n => n ? (n >= 1048576 ? (n / 1048576).toFixed(1).replace('.', ',') + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB') : '';
 function materialsCardStudent(materials) {
   const list = materials || [];
-  return `<div class="card"><h2>Materiais de lei seca e resumos para revisão</h2>
-    ${list.length ? list.map(m => `<div class="sched-item">
+  return accordion('aluno-materiais', 'Materiais de lei seca e resumos para revisão',
+    list.length ? `${list.length} material(is) para baixar` : 'nenhum material',
+    `${list.length ? list.map(m => `<div class="sched-item">
       <p><span class="goal-badge">${esc(m.type)}</span> <b>${esc(m.title)}</b>${m.size ? ` <span class="muted">· ${fmtSize(m.size)}</span>` : ''}</p>
       <p>📄 <a href="/api/materials/${m.id}">Baixar ${esc(m.name)}</a></p>
-    </div>`).join('') : '<p class="muted">Nenhum material lançado ainda. O mentor coloca aqui os PDFs de lei seca e os resumos para revisão.</p>'}
-  </div>`;
+    </div>`).join('') : '<p class="muted">Nenhum material lançado ainda. O mentor coloca aqui os PDFs de lei seca e os resumos para revisão.</p>'}`);
 }
 function headerWho(text) {
   who.innerHTML = `<span>${esc(text)}</span> <button class="ghost" id="out">Sair</button>`;
@@ -181,21 +206,25 @@ async function student() {
     ${schedulesCardStudent(st.schedules)}
     ${goalsCardStudent(st.goals)}
     ${materialsCardStudent(st.materials)}
-    <h2>Simulados da mentoria</h2>
-    <p class="muted">Responda no tempo da banca, sem pausar, marcando certeza, dúvida ou chute. O gabarito comentado aparece depois da entrega.</p>
-    ${st.exams.map(e => `<div class="card"><h3>${esc(e.title)}</h3>
+    ${accordion('aluno-simulados', 'Simulados da mentoria',
+      st.exams.length ? `${st.exams.length} simulado(s) · ${st.attempts.length} entregue(s)` : 'nenhum simulado',
+      `<p class="muted">Responda no tempo da banca, sem pausar, marcando certeza, dúvida ou chute. O gabarito comentado aparece depois da entrega.</p>
+    ${st.exams.map(e => accordion('aluno-simulado-' + e.id, esc(e.title),
+      `${e.totalQuestions} questão(ões) · ${e.minutes}min${e.keyReleased ? '' : ' · gabarito não liberado'}`,
+      `
       <p class="muted">${e.totalQuestions} questão(ões) · tempo ${e.minutes}min</p>
       ${(e.materials || []).map(m => `<p>📄 <a href="/api/materials/${m.id}">${esc(m.kind)} — ${esc(m.name)}</a></p>`).join('')}
       <div class="row">
         <button ${e.keyReleased ? '' : 'disabled style="opacity:.45"'} onclick="markKey('${e.id}')">Marcar gabarito</button>
         ${e.questions.length ? `<button class="ghost" onclick="answerOnline('${e.id}')">Responder na plataforma</button>` : ''}
       </div>
-      ${e.keyReleased ? '' : '<p class="muted">O gabarito para marcação ainda não foi liberado pelo mentor.</p>'}
-    </div>`).join('') || '<div class="card">Nenhum simulado liberado ainda.</div>'}
-    <div class="card"><h2>Caderno de erros</h2>
-      ${errors.length ? `<table><tr><th>Simulado</th><th>Questão</th><th>Matéria</th><th>Sua letra</th><th>Correta</th><th>Marcação</th></tr>
+      ${e.keyReleased ? '' : '<p class="muted">O gabarito para marcação ainda não foi liberado pelo mentor.</p>'}`,
+      false, true)).join('') || '<p class="muted">Nenhum simulado liberado ainda.</p>'}`)}
+    ${accordion('aluno-erros', 'Caderno de erros',
+      errors.length ? `${errors.length} item(ns) para revisar` : 'nada para revisar',
+      `${errors.length ? `<table><tr><th>Simulado</th><th>Questão</th><th>Matéria</th><th>Sua letra</th><th>Correta</th><th>Marcação</th></tr>
       ${errors.map(i => `<tr><td>${esc(i.exam)}</td><td>${i.n}</td><td>${esc(i.subject)}</td><td>${esc(i.letter || '—')}</td><td>${esc(i.correct)}</td><td>${esc(i.confidence)}</td></tr>`).join('')}</table>`
-      : '<p class="muted">Nada aqui ainda. Erro, dúvida e chute caem neste caderno para revisão.</p>'}</div>`;
+      : '<p class="muted">Nada aqui ainda. Erro, dúvida e chute caem neste caderno para revisão.</p>'}`)}`;
   window._exams = st.exams;
 }
 function markGrid(total, letters, onSubmit, labels) {
@@ -259,24 +288,26 @@ async function mentor() {
   <div class="card"><h2>Painel</h2><p>${st.students.length} aluno(s) · ${st.exams.length} simulado(s) · ${st.attempts.length} entrega(s)</p>
     ${st.attempts.slice(-8).reverse().map(a => { const s = st.students.find(x => x.id === a.studentId); return `<p>${esc(s ? s.name : 'Aluno')} — ${esc(a.examTitle)}: <b>${a.hits}/${a.total}</b></p>`; }).join('')}</div>
 
-  <div class="card"><h2>Mentorias por concurso</h2>
-    ${st.mentorias.map(m => `<p><b>${esc(m.name)}</b> · ${esc(m.banca)} · prova ${esc(m.examDate)}</p>`).join('')}
+  ${accordion('mentor-mentorias', 'Mentorias por concurso', `${st.mentorias.length} mentoria(s)`,
+    `${st.mentorias.map(m => `<p><b>${esc(m.name)}</b> · ${esc(m.banca)} · prova ${esc(m.examDate)}</p>`).join('')}
+    ${accordion('mentor-nova-mentoria', 'Nova mentoria', '', `
     <label>Nome da nova mentoria</label><input id="mName" placeholder="Mentoria PPPE">
     <label>Banca</label><input id="mBanca"><label>Data da prova</label><input id="mDate" type="date">
-    <button id="addMentoria">Criar mentoria</button></div>
+    <button id="addMentoria">Criar mentoria</button>`, false, true)}`)}
 
-  <div class="card"><h2>Alunos</h2>
-    ${st.students.map(s => { const mine = st.attempts.filter(a => a.studentId === s.id); const avg = mine.length ? pctOf(mine.reduce((x, a) => x + a.hits, 0), mine.reduce((x, a) => x + a.total, 0)) : null; return `<div style="border-bottom:1px solid #f0e8dc;padding:10px 0"><p><b>${esc(s.name)}</b> · ${esc((st.mentorias.find(m => m.id === s.mentoriaId) || {}).name || '')} ${s.active ? '' : '(acesso revogado)'}${avg === null ? '' : ` · média <b>${avg}%</b> em ${mine.length} entrega(s)`}${(() => { const gs = studentGoalSummary(st.goals, s); return gs.total ? ` · metas <b>${gs.pct}%</b> (${gs.done}/${gs.total})${gs.late ? ` · <span class="goal-late-text">${gs.late} atrasada(s)</span>` : ''}` : ''; })()}${(() => { const ss = studentScheduleSummary(st.schedules, s); return ss.total ? ` · cronograma <b>${ss.pct}%</b> (${ss.done}/${ss.total})` : ''; })()}
+  ${accordion('mentor-alunos', 'Alunos', `${st.students.length} aluno(s)`,
+    `${st.students.map(s => { const mine = st.attempts.filter(a => a.studentId === s.id); const avg = mine.length ? pctOf(mine.reduce((x, a) => x + a.hits, 0), mine.reduce((x, a) => x + a.total, 0)) : null; return `<div style="border-bottom:1px solid #f0e8dc;padding:10px 0"><p><b>${esc(s.name)}</b> · ${esc((st.mentorias.find(m => m.id === s.mentoriaId) || {}).name || '')} ${s.active ? '' : '(acesso revogado)'}${avg === null ? '' : ` · média <b>${avg}%</b> em ${mine.length} entrega(s)`}${(() => { const gs = studentGoalSummary(st.goals, s); return gs.total ? ` · metas <b>${gs.pct}%</b> (${gs.done}/${gs.total})${gs.late ? ` · <span class="goal-late-text">${gs.late} atrasada(s)</span>` : ''}` : ''; })()}${(() => { const ss = studentScheduleSummary(st.schedules, s); return ss.total ? ` · cronograma <b>${ss.pct}%</b> (${ss.done}/${ss.total})` : ''; })()}
       <button class="ghost" onclick="newCode('${s.id}')">Novo código</button>
       <button class="ghost" onclick="revoke('${s.id}')">Revogar</button></p>
       <details><summary>Desempenho em gráfico</summary>${mine.length ? performanceCharts(mine) : '<p class="muted">Nenhum simulado entregue ainda.</p>'}</details></div>`; }).join('') || '<p class="muted">Nenhum aluno ainda.</p>'}
     <div id="codeOut"></div>
+    ${accordion('mentor-novo-aluno', 'Novo aluno', '', `
     <label>Nome do aluno</label><input id="sName">
     <label>Mentoria</label><select id="sMentoria">${mentOpts}</select>
-    <button id="addStudent">Cadastrar aluno e gerar código</button></div>
+    <button id="addStudent">Cadastrar aluno e gerar código</button>`, false, true)}`)}
 
-  <div class="card"><h2>Metas da semana — lei seca e revisões</h2>
-    ${(st.goals || []).map(g => `<div class="goal${g.overdue && g.pendingNames.length ? ' overdue' : ''}">
+  ${accordion('mentor-metas', 'Metas da semana — lei seca e revisões', `${(st.goals || []).length} meta(s)`,
+    `${(st.goals || []).map(g => `<div class="goal${g.overdue && g.pendingNames.length ? ' overdue' : ''}">
       <p><span class="goal-badge">${esc(g.type)}</span> <b>${esc(g.title)}</b>
       <span class="muted">${esc(g.mentoriaId ? ((st.mentorias.find(m => m.id === g.mentoriaId) || {}).name || '') : 'Todas as mentorias')} · prazo ${fmtDate(g.dueDate)}</span></p>
       ${g.description ? `<p>${esc(g.description)}</p>` : ''}
@@ -284,17 +315,18 @@ async function mentor() {
       ${g.overdueNames.length ? `<br><span class="goal-late-text">Atrasados, cobrar:</span> ${g.overdueNames.map(esc).join(', ')}` : (g.pendingNames.length ? `<br><span class="muted">Ainda faltam:</span> ${g.pendingNames.map(esc).join(', ')}` : (g.totalStudents ? '<br><span class="ok">Todos cumpriram.</span>' : ''))}</p>
       <button class="ghost" onclick="deleteGoal('${g.id}')">Excluir meta</button>
     </div>`).join('') || '<p class="muted">Nenhuma meta lançada ainda.</p>'}
+    ${accordion('mentor-nova-meta', 'Nova meta', '', `
     <label>Título da meta</label><input id="gTitle" placeholder="Lei seca da semana">
     <label>Tipo</label><select id="gType"><option>Lei seca</option><option>Revisão 24h</option><option>Revisão 7d</option><option>Revisão 30d</option><option>Outra</option></select>
     <label>Mentoria</label><select id="gMentoria"><option value="">Todas</option>${mentOpts}</select>
     <label>Descrição / artigos</label><textarea id="gDesc" rows="2" placeholder="Ex.: arts. 5º e 144 da CF/88, leitura diária com bizu"></textarea>
     <label>Prazo</label><input id="gDue" type="date">
-    <button id="addGoal">Lançar meta</button></div>
+    <button id="addGoal">Lançar meta</button>`, false, true)}`)}
 
-  <div class="card"><h2>Cronogramas semanais</h2>
-    ${(st.schedules || []).map(sc => `<div class="goal">
-      <p><b>${esc(sc.title)}</b>
-      <span class="muted">${esc(sc.mentoriaId ? ((st.mentorias.find(m => m.id === sc.mentoriaId) || {}).name || '') : 'Todas as mentorias')} · ${sc.totalItems} item(ns) · ${sc.totalStudents} aluno(s)</span></p>
+  ${accordion('mentor-cronogramas', 'Cronogramas semanais', `${(st.schedules || []).length} cronograma(s)`,
+    `${(st.schedules || []).map(sc => accordion('mentor-crono-' + sc.id, esc(sc.title),
+      `${sc.totalItems} item(ns) · ${sc.totalStudents} aluno(s)`,
+      `<p class="muted">${esc(sc.mentoriaId ? ((st.mentorias.find(m => m.id === sc.mentoriaId) || {}).name || '') : 'Todas as mentorias')}</p>
       ${sc.studentProgress.length ? `<p class="muted">Por aluno: ${sc.studentProgress.map(p => `${esc(p.name)} <b>${p.pct}%</b> (${p.done}/${p.total})`).join(' · ')}</p>` : ''}
       ${SCHED_DAYS.map(day => {
         const items = sc.items.filter(i => i.day === day);
@@ -324,9 +356,9 @@ async function mentor() {
         <label>Mentoria</label><select id="sc-mentoria-${sc.id}"><option value="">Todas</option>${st.mentorias.map(m => `<option value="${m.id}"${m.id === sc.mentoriaId ? ' selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
         <button onclick="updateSchedule('${sc.id}')">Salvar cronograma</button>
       </details>
-      <button class="ghost" onclick="deleteSchedule('${sc.id}')">Excluir cronograma</button>
-    </div>`).join('') || '<p class="muted">Nenhum cronograma lançado ainda.</p>'}
-    <h3 class="sched-day">Novo cronograma</h3>
+      <button class="ghost" onclick="deleteSchedule('${sc.id}')">Excluir cronograma</button>`,
+      false, true)).join('') || '<p class="muted">Nenhum cronograma lançado ainda.</p>'}
+    ${accordion('mentor-novo-cronograma', 'Novo cronograma', '', `
     <label>Título do cronograma</label><input id="scTitle" value="Cronograma da semana">
     <label>Mentoria</label><select id="scMentoria"><option value="">Todas</option>${mentOpts}</select>
     <p class="muted">Monte item por item: escolha o dia e o tipo, escreva o conteúdo e toque em Adicionar item. Depois toque em Criar cronograma.</p>
@@ -341,29 +373,31 @@ async function mentor() {
       <textarea id="scItems" rows="3" placeholder="Segunda - Lei Seca - Arts. 144 da CF/88 (20 min). Terça - Doutrina - 1h30min."></textarea>
     </details>
     <button id="addSchedule">Criar cronograma</button>
-    <p class="msg" id="scMsg"></p></div>
+    <p class="msg" id="scMsg"></p>`, false, true)}`)}
 
-  <div class="card"><h2>Materiais de lei seca e resumos para revisão</h2>
-    ${(st.materials || []).map(m => `<div class="sched-item">
+  ${accordion('mentor-materiais', 'Materiais de lei seca e resumos para revisão', `${(st.materials || []).length} material(is)`,
+    `${(st.materials || []).map(m => `<div class="sched-item">
       <p><span class="goal-badge">${esc(m.type)}</span> <b>${esc(m.title)}</b>
       <span class="muted">${esc(m.mentoriaId ? ((st.mentorias.find(x => x.id === m.mentoriaId) || {}).name || '') : 'Todas as mentorias')}${m.size ? ` · ${fmtSize(m.size)}` : ''}</span></p>
       <p>📄 <a href="/api/materials/${m.id}">${esc(m.name)}</a></p>
       <button class="ghost" onclick="deleteMaterial('${m.id}')">Excluir material</button>
     </div>`).join('') || '<p class="muted">Nenhum material enviado ainda.</p>'}
+    ${accordion('mentor-novo-material', 'Novo material', '', `
     <label>Título do material</label><input id="matTitle" placeholder="Ex.: Lei seca — CF/88, artigos mais cobrados">
     <label>Tipo</label><select id="matType"><option>Lei seca</option><option>Resumo para revisão</option><option>Outro</option></select>
     <label>Mentoria</label><select id="matMentoria"><option value="">Todas</option>${mentOpts}</select>
     <label>Arquivo em PDF (máximo de 20 MB)</label><input type="file" accept="application/pdf" id="matFile">
     <button id="addMaterial">Enviar material</button>
-    <p class="msg" id="matMsg"></p></div>
+    <p class="msg" id="matMsg"></p>`, false, true)}`)}
 
-  <div class="card"><h2>Disciplinas</h2>
-    <p>${st.subjects.map(s => esc(s.name)).join(' · ') || '<span class="muted">Nenhuma ainda.</span>'}</p>
-    <label>Nova disciplina</label><input id="subName"><button id="addSubject">Adicionar</button></div>
+  ${accordion('mentor-disciplinas', 'Disciplinas', `${st.subjects.length} disciplina(s)`,
+    `<p>${st.subjects.map(s => esc(s.name)).join(' · ') || '<span class="muted">Nenhuma ainda.</span>'}</p>
+    <label>Nova disciplina</label><input id="subName"><button id="addSubject">Adicionar</button>`)}
 
-  <div class="card"><h2>Simulados</h2>
-    ${st.exams.map(e => `<div style="border-bottom:1px solid #f0e8dc;padding:12px 0"><b>${esc(e.title)}</b>
-      <span class="muted">${e.totalQuestions} questões · ${e.alternatives} · gabarito ${e.keyReleased ? 'liberado' : 'não liberado'} · ${(e.materials || []).length} material(is) · ${(e.questions || []).length} questão(ões) na plataforma</span>
+  ${accordion('mentor-simulados', 'Simulados', `${st.exams.length} simulado(s) · ${st.attempts.length} entrega(s)`,
+    `${st.exams.map(e => accordion('mentor-simulado-' + e.id, esc(e.title),
+      `${e.totalQuestions} questões · gabarito ${e.keyReleased ? 'liberado' : 'não liberado'}`,
+      `<p class="muted">${e.totalQuestions} questões · ${e.alternatives} · gabarito ${e.keyReleased ? 'liberado' : 'não liberado'} · ${(e.materials || []).length} material(is) · ${(e.questions || []).length} questão(ões) na plataforma</p>
       <details><summary>Cadastrar gabarito oficial (uma vez)</summary>
         <p class="muted">Uma linha por faixa: <code>1-15 Português: ABCDE...</code> ou letra por questão separada por espaço. Formato simples: cole as letras na ordem e informe as faixas.</p>
         <label>Letras do gabarito na ordem (ex.: ABCDEABCDE...)</label><textarea id="key-${e.id}" rows="3"></textarea>
@@ -376,14 +410,15 @@ async function mentor() {
       <details><summary>Questões na plataforma (JSON)</summary>
         <p class="muted">[{"subject":"Português","statement":"...","options":["a","b","c","d","e"],"correct":"A","explanation":"..."}]</p>
         <textarea id="qs-${e.id}" rows="4"></textarea>
-        <button onclick="saveQs('${e.id}')">Salvar questões</button></details>
-    </div>`).join('') || '<p class="muted">Nenhum simulado ainda.</p>'}
+        <button onclick="saveQs('${e.id}')">Salvar questões</button></details>`,
+      false, true)).join('') || '<p class="muted">Nenhum simulado ainda.</p>'}
+    ${accordion('mentor-novo-simulado', 'Novo simulado', '', `
     <label>Título do simulado</label><input id="eTitle" placeholder="Simulado diagnóstico">
     <label>Mentoria</label><select id="eMentoria"><option value="">Todas</option>${mentOpts}</select>
     <label>Total de questões</label><input id="eTotal" type="number" value="60">
     <label>Alternativas</label><select id="eAlt"><option>ABCDE</option><option>ABCD</option></select>
     <label>Tempo (minutos)</label><input id="eMin" type="number" value="240">
-    <button id="addExam">Criar simulado</button></div>`;
+    <button id="addExam">Criar simulado</button>`, false, true)}`)}`;
   const v = id => document.getElementById(id).value.trim();
   document.getElementById('addMentoria').onclick = async () => { await post('/api/mentor/mentorias', { name: v('mName'), banca: v('mBanca'), examDate: v('mDate') }); mentor(); };
   document.getElementById('addStudent').onclick = async () => {
