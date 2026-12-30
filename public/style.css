@@ -55,3 +55,12 @@ code{background:#fff7ed;border:1px dashed #f97316;padding:4px 10px;border-radius
 .goal-late{display:inline-block;background:#b91c1c;color:#fff;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:800}
 .goal-late-text{color:#b91c1c;font-weight:700}
 @media (max-width:560px){.goal{padding:12px}.goal button{width:100%}}
+
+/* Cronogramas semanais */
+.sched-day{margin:16px 0 6px;font-size:16px;border-bottom:2px solid #f97316;padding-bottom:4px}
+.sched-item{border:1px solid #e7ded2;border-left:6px solid #f97316;border-radius:14px;padding:12px 14px;margin:10px 0;background:#fffdf9}
+.sched-item.done{border-left-color:#17130f;opacity:.85}
+.sched-item p{margin:6px 0}
+.sched-item details{margin-top:8px}
+.sched-item summary{cursor:pointer;font-weight:700}
+@media (max-width:560px){.sched-item{padding:12px}.sched-item button{width:100%;margin:4px 0}}

@@ -114,6 +114,43 @@ function studentGoalSummary(goals, student) {
   return { total: mine.length, done, late, pct: mine.length ? Math.round(100 * done / mine.length) : null };
 }
 
+/* ---------------- CRONOGRAMAS SEMANAIS ---------------- */
+const SCHED_DAYS = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
+const SCHED_TYPES = ['Lei seca', 'Questões comentadas', 'Revisão', 'Simulado', 'Teoria', 'Outra'];
+const dayOpts = sel => SCHED_DAYS.map(d => `<option${d === sel ? ' selected' : ''}>${d}</option>`).join('');
+const typeOpts = sel => SCHED_TYPES.map(t => `<option${t === sel ? ' selected' : ''}>${t}</option>`).join('');
+function schedulesCardStudent(schedules) {
+  const list = schedules || [];
+  if (!list.length) return `<div class="card"><h2>Cronograma semanal</h2>
+    <p class="muted">Nenhum cronograma lançado ainda. O mentor consigna aqui o cronograma da semana para você acompanhar e marcar o que cumpriu.</p></div>`;
+  return list.map(sc => `<div class="card"><h2>Cronograma semanal — ${esc(sc.title)}</h2>
+    <p><b>${sc.doneCount}/${sc.totalItems}</b> item(ns) cumprido(s) · <b>${sc.pct}%</b> da semana</p>
+    <div class="hbar-track"><div class="hbar-fill" style="width:${Math.max(sc.pct, 2)}%"></div></div>
+    ${sc.totalItems && sc.doneCount === sc.totalItems ? '<p class="ok">Semana completa. Constância, guerreiro!</p>' : ''}
+    ${SCHED_DAYS.map(day => {
+      const items = sc.items.filter(i => i.day === day);
+      if (!items.length) return '';
+      return `<h3 class="sched-day">${day}</h3>${items.map(i => `<div class="sched-item${i.done ? ' done' : ''}">
+        <p><span class="goal-badge">${esc(i.type)}</span> <b>${esc(i.content)}</b>${i.time ? ` <span class="muted">· ${esc(i.time)}</span>` : ''}${i.done ? ' <span class="ok">✓ cumprido</span>' : ''}</p>
+        <button class="${i.done ? 'ghost' : ''}" onclick="toggleSchedItem('${sc.id}','${i.id}',${i.done ? 'false' : 'true'})">${i.done ? 'Desmarcar' : 'Marcar cumprido'}</button>
+      </div>`).join('')}`;
+    }).join('') || '<p class="muted">Cronograma sem itens ainda.</p>'}
+  </div>`).join('');
+}
+window.toggleSchedItem = async (scheduleId, itemId, done) => {
+  try { await post(`/api/student/schedules/${scheduleId}/items/${itemId}/toggle`, { done }); student(); }
+  catch (e) { alert(e.message); }
+};
+function studentScheduleSummary(schedules, student) {
+  const mine = (schedules || []).filter(sc => !sc.mentoriaId || sc.mentoriaId === student.mentoriaId);
+  let done = 0, total = 0;
+  for (const sc of mine) {
+    const p = (sc.studentProgress || []).find(x => x.id === student.id);
+    if (p) { done += p.done; total += p.total; }
+  }
+  return { total, done, pct: total ? Math.round(100 * done / total) : null };
+}
+
 function headerWho(text) {
   who.innerHTML = `<span>${esc(text)}</span> <button class="ghost" id="out">Sair</button>`;
   document.getElementById('out').onclick = async () => { await post('/api/logout'); boot(); };
@@ -130,6 +167,7 @@ async function student() {
       <p>${st.attempts.length} simulado(s) entregue(s) · aproveitamento médio <b>${avg}%</b></p>
       ${performanceCharts(st.attempts)}
       ${byDate(st.attempts).map(a => `<p>${esc(a.examTitle)} — <b>${a.hits}/${a.total}</b> (${pctOf(a.hits, a.total)}% · ${new Date(a.createdAt).toLocaleDateString('pt-BR')})</p>`).join('') || '<p class="muted">Nenhum simulado entregue ainda.</p>'}</div>
+    ${schedulesCardStudent(st.schedules)}
     ${goalsCardStudent(st.goals)}
     <h2>Simulados da mentoria</h2>
     <p class="muted">Responda no tempo da banca, sem pausar, marcando certeza, dúvida ou chute. O gabarito comentado aparece depois da entrega.</p>
@@ -215,7 +253,7 @@ async function mentor() {
     <button id="addMentoria">Criar mentoria</button></div>
 
   <div class="card"><h2>Alunos</h2>
-    ${st.students.map(s => { const mine = st.attempts.filter(a => a.studentId === s.id); const avg = mine.length ? pctOf(mine.reduce((x, a) => x + a.hits, 0), mine.reduce((x, a) => x + a.total, 0)) : null; return `<div style="border-bottom:1px solid #f0e8dc;padding:10px 0"><p><b>${esc(s.name)}</b> · ${esc((st.mentorias.find(m => m.id === s.mentoriaId) || {}).name || '')} ${s.active ? '' : '(acesso revogado)'}${avg === null ? '' : ` · média <b>${avg}%</b> em ${mine.length} entrega(s)`}${(() => { const gs = studentGoalSummary(st.goals, s); return gs.total ? ` · metas <b>${gs.pct}%</b> (${gs.done}/${gs.total})${gs.late ? ` · <span class="goal-late-text">${gs.late} atrasada(s)</span>` : ''}` : ''; })()}
+    ${st.students.map(s => { const mine = st.attempts.filter(a => a.studentId === s.id); const avg = mine.length ? pctOf(mine.reduce((x, a) => x + a.hits, 0), mine.reduce((x, a) => x + a.total, 0)) : null; return `<div style="border-bottom:1px solid #f0e8dc;padding:10px 0"><p><b>${esc(s.name)}</b> · ${esc((st.mentorias.find(m => m.id === s.mentoriaId) || {}).name || '')} ${s.active ? '' : '(acesso revogado)'}${avg === null ? '' : ` · média <b>${avg}%</b> em ${mine.length} entrega(s)`}${(() => { const gs = studentGoalSummary(st.goals, s); return gs.total ? ` · metas <b>${gs.pct}%</b> (${gs.done}/${gs.total})${gs.late ? ` · <span class="goal-late-text">${gs.late} atrasada(s)</span>` : ''}` : ''; })()}${(() => { const ss = studentScheduleSummary(st.schedules, s); return ss.total ? ` · cronograma <b>${ss.pct}%</b> (${ss.done}/${ss.total})` : ''; })()}
       <button class="ghost" onclick="newCode('${s.id}')">Novo código</button>
       <button class="ghost" onclick="revoke('${s.id}')">Revogar</button></p>
       <details><summary>Desempenho em gráfico</summary>${mine.length ? performanceCharts(mine) : '<p class="muted">Nenhum simulado entregue ainda.</p>'}</details></div>`; }).join('') || '<p class="muted">Nenhum aluno ainda.</p>'}
@@ -239,6 +277,47 @@ async function mentor() {
     <label>Descrição / artigos</label><textarea id="gDesc" rows="2" placeholder="Ex.: arts. 5º e 144 da CF/88, leitura diária com bizu"></textarea>
     <label>Prazo</label><input id="gDue" type="date">
     <button id="addGoal">Lançar meta</button></div>
+
+  <div class="card"><h2>Cronogramas semanais</h2>
+    ${(st.schedules || []).map(sc => `<div class="goal">
+      <p><b>${esc(sc.title)}</b>
+      <span class="muted">${esc(sc.mentoriaId ? ((st.mentorias.find(m => m.id === sc.mentoriaId) || {}).name || '') : 'Todas as mentorias')} · ${sc.totalItems} item(ns) · ${sc.totalStudents} aluno(s)</span></p>
+      ${sc.studentProgress.length ? `<p class="muted">Por aluno: ${sc.studentProgress.map(p => `${esc(p.name)} <b>${p.pct}%</b> (${p.done}/${p.total})`).join(' · ')}</p>` : ''}
+      ${SCHED_DAYS.map(day => {
+        const items = sc.items.filter(i => i.day === day);
+        if (!items.length) return '';
+        return `<h3 class="sched-day">${day}</h3>${items.map(i => `<div class="sched-item">
+          <p><span class="goal-badge">${esc(i.type)}</span> <b>${esc(i.content)}</b>${i.time ? ` <span class="muted">· ${esc(i.time)}</span>` : ''}
+          <br>Cumpriram: <b>${i.doneCount}/${i.totalStudents}</b>${i.pendingNames.length ? ` <span class="muted">· faltam: ${i.pendingNames.map(esc).join(', ')}</span>` : (i.totalStudents ? ' <span class="ok">· todos cumpriram</span>' : '')}</p>
+          <details><summary>Editar item</summary>
+            <label>Dia</label><select id="si-day-${i.id}">${dayOpts(i.day)}</select>
+            <label>Disciplina / conteúdo</label><input id="si-content-${i.id}" value="${esc(i.content)}">
+            <label>Tipo</label><select id="si-type-${i.id}">${typeOpts(i.type)}</select>
+            <label>Tempo sugerido</label><input id="si-time-${i.id}" value="${esc(i.time)}" placeholder="Ex.: 40 min">
+            <button onclick="updateSchedItem('${sc.id}','${i.id}')">Salvar alteração</button>
+            <button class="ghost" onclick="deleteSchedItem('${sc.id}','${i.id}')">Remover item</button>
+          </details>
+        </div>`).join('')}`;
+      }).join('') || '<p class="muted">Sem itens ainda. Adicione o primeiro item abaixo.</p>'}
+      <details><summary>Adicionar item ao cronograma</summary>
+        <label>Dia</label><select id="ns-day-${sc.id}">${dayOpts('Segunda')}</select>
+        <label>Disciplina / conteúdo</label><input id="ns-content-${sc.id}" placeholder="Ex.: Direito Constitucional — art. 144 da CF/88">
+        <label>Tipo</label><select id="ns-type-${sc.id}">${typeOpts('Lei seca')}</select>
+        <label>Tempo sugerido (opcional)</label><input id="ns-time-${sc.id}" placeholder="Ex.: 40 min">
+        <button onclick="addSchedItem('${sc.id}')">Adicionar item</button>
+      </details>
+      <details><summary>Editar cronograma</summary>
+        <label>Título</label><input id="sc-title-${sc.id}" value="${esc(sc.title)}">
+        <label>Mentoria</label><select id="sc-mentoria-${sc.id}"><option value="">Todas</option>${st.mentorias.map(m => `<option value="${m.id}"${m.id === sc.mentoriaId ? ' selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
+        <button onclick="updateSchedule('${sc.id}')">Salvar cronograma</button>
+      </details>
+      <button class="ghost" onclick="deleteSchedule('${sc.id}')">Excluir cronograma</button>
+    </div>`).join('') || '<p class="muted">Nenhum cronograma lançado ainda.</p>'}
+    <label>Título do cronograma</label><input id="scTitle" placeholder="Semana 1 — 09 a 15/01">
+    <label>Mentoria</label><select id="scMentoria"><option value="">Todas</option>${mentOpts}</select>
+    <label>Itens iniciais (opcional, um por linha: Dia | Tipo | Conteúdo | Tempo)</label>
+    <textarea id="scItems" rows="4" placeholder="Segunda | Lei seca | CF/88 — art. 144 | 40 min&#10;Terça | Questões comentadas | Português — interpretação | 1h"></textarea>
+    <button id="addSchedule">Criar cronograma</button></div>
 
   <div class="card"><h2>Disciplinas</h2>
     <p>${st.subjects.map(s => esc(s.name)).join(' · ') || '<span class="muted">Nenhuma ainda.</span>'}</p>
@@ -279,6 +358,17 @@ async function mentor() {
     await post('/api/mentor/exams', { title: v('eTitle'), mentoriaId: v('eMentoria') || null, totalQuestions: v('eTotal'), alternatives: v('eAlt'), minutes: v('eMin') });
     mentor();
   };
+  document.getElementById('addSchedule').onclick = async () => {
+    if (!v('scTitle')) return alert('Informe o título do cronograma.');
+    const items = v('scItems').split('\n').map(l => l.trim()).filter(Boolean).map(l => {
+      const parts = l.split('|').map(x => x.trim());
+      return { day: parts[0] || '', type: parts[1] || 'Outra', content: parts[2] || '', time: parts[3] || '' };
+    });
+    try {
+      await post('/api/mentor/schedules', { title: v('scTitle'), mentoriaId: v('scMentoria') || null, items });
+      mentor();
+    } catch (e) { alert(e.message); }
+  };
   document.getElementById('addGoal').onclick = async () => {
     if (!v('gTitle')) return alert('Informe o título da meta.');
     await post('/api/mentor/goals', { title: v('gTitle'), type: v('gType'), mentoriaId: v('gMentoria') || null, description: v('gDesc'), dueDate: v('gDue') });
@@ -286,6 +376,44 @@ async function mentor() {
   };
 }
 window.deleteGoal = async id => { if (confirm('Excluir esta meta para todos os alunos?')) { await post(`/api/mentor/goals/${id}/delete`); mentor(); } };
+window.addSchedItem = async scheduleId => {
+  const content = document.getElementById('ns-content-' + scheduleId).value.trim();
+  if (!content) return alert('Informe a disciplina ou o conteúdo do item.');
+  try {
+    await post(`/api/mentor/schedules/${scheduleId}/items`, {
+      day: document.getElementById('ns-day-' + scheduleId).value,
+      type: document.getElementById('ns-type-' + scheduleId).value,
+      content, time: document.getElementById('ns-time-' + scheduleId).value.trim(),
+    });
+    mentor();
+  } catch (e) { alert(e.message); }
+};
+window.updateSchedItem = async (scheduleId, itemId) => {
+  const content = document.getElementById('si-content-' + itemId).value.trim();
+  if (!content) return alert('Informe a disciplina ou o conteúdo do item.');
+  try {
+    await post(`/api/mentor/schedules/${scheduleId}/items/${itemId}/update`, {
+      day: document.getElementById('si-day-' + itemId).value,
+      type: document.getElementById('si-type-' + itemId).value,
+      content, time: document.getElementById('si-time-' + itemId).value.trim(),
+    });
+    mentor();
+  } catch (e) { alert(e.message); }
+};
+window.deleteSchedItem = async (scheduleId, itemId) => {
+  if (confirm('Remover este item do cronograma?')) { await post(`/api/mentor/schedules/${scheduleId}/items/${itemId}/delete`); mentor(); }
+};
+window.updateSchedule = async scheduleId => {
+  const title = document.getElementById('sc-title-' + scheduleId).value.trim();
+  if (!title) return alert('Informe o título do cronograma.');
+  try {
+    await post(`/api/mentor/schedules/${scheduleId}/update`, {
+      title, mentoriaId: document.getElementById('sc-mentoria-' + scheduleId).value || null,
+    });
+    mentor();
+  } catch (e) { alert(e.message); }
+};
+window.deleteSchedule = async id => { if (confirm('Excluir este cronograma para todos os alunos?')) { await post(`/api/mentor/schedules/${id}/delete`); mentor(); } };
 window.newCode = async id => { const r = await post(`/api/mentor/students/${id}/new-code`); alert('Novo código (entregue ao aluno): ' + r.code); };
 window.revoke = async id => { if (confirm('Revogar o acesso deste aluno?')) { await post(`/api/mentor/students/${id}/revoke`); mentor(); } };
 window.saveKey = async examId => {
