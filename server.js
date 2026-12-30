@@ -173,7 +173,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && (p === '/' || p === '/app.js' || p === '/style.css')) {
       const file = p === '/' ? 'index.html' : p.slice(1);
       const type = file.endsWith('.js') ? 'text/javascript' : file.endsWith('.css') ? 'text/css' : 'text/html';
-      res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' });
+      res.writeHead(200, { 'Content-Type': type + '; charset=utf-8', 'Cache-Control': 'no-store, no-cache, must-revalidate' });
       return res.end(fs.readFileSync(path.join(ROOT, 'public', file)));
     }
     // ---------- login ----------
