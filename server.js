@@ -19,7 +19,7 @@ function seed() {
       { id: id(), name: 'Mentoria GCM Imperatriz', exam: 'GCM Imperatriz/MA', banca: 'FSADU', examDate: '2027-04-04' },
       { id: id(), name: 'Mentoria PPPE', exam: 'Polícia Penal de Pernambuco', banca: 'Cebraspe', examDate: '2027-03-21' },
     ],
-    students: [], subjects: [], exams: [], attempts: [], goals: [],
+    students: [], subjects: [], exams: [], attempts: [], goals: [], schedules: [],
   };
 }
 function id() { return crypto.randomBytes(8).toString('hex'); }
@@ -27,8 +27,12 @@ let db;
 try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); }
 catch { db = seed(); save(); }
 // Migração segura: dados antigos podem não ter campos novos.
-for (const k of ['mentorias','students','subjects','exams','attempts','goals']) if (!Array.isArray(db[k])) db[k] = [];
+for (const k of ['mentorias','students','subjects','exams','attempts','goals','schedules']) if (!Array.isArray(db[k])) db[k] = [];
 for (const g of db.goals) if (!g.doneBy || typeof g.doneBy !== 'object') g.doneBy = {};
+for (const sc of db.schedules) {
+  if (!Array.isArray(sc.items)) sc.items = [];
+  for (const it of sc.items) if (!it.doneBy || typeof it.doneBy !== 'object') it.doneBy = {};
+}
 function save() { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
 
 // --- Segurança: códigos de aluno com hash scrypt + salt ---
@@ -90,6 +94,49 @@ const goalForMentor = g => {
   const overdue = !!g.dueDate && g.dueDate < todayStr();
   return { ...g, doneCount: doneStudents.length, totalStudents: eligible.length,
     pendingNames: pending.map(st => st.name), overdueNames: overdue ? pending.map(st => st.name) : [], overdue };
+};
+/* ---------------- Cronogramas semanais (Método LJ) ---------------- */
+const SCHEDULE_DAYS = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado', 'Domingo'];
+const SCHEDULE_TYPES = ['Lei seca', 'Questões comentadas', 'Revisão', 'Simulado', 'Teoria', 'Outra'];
+const normDay = d => SCHEDULE_DAYS.find(x => x.toLowerCase() === String(d || '').trim().toLowerCase()) || null;
+const dayIndex = d => { const i = SCHEDULE_DAYS.indexOf(d); return i < 0 ? 99 : i; };
+const scheduleEligible = (sc, student) => !sc.mentoriaId || sc.mentoriaId === student.mentoriaId;
+function cleanScheduleItem(b) {
+  const day = normDay(b && b.day);
+  const content = String((b && b.content) || '').trim();
+  if (!day || !content) return null;
+  return { id: id(), day, content,
+    type: SCHEDULE_TYPES.includes(b.type) ? b.type : 'Outra',
+    time: String(b.time || '').trim().slice(0, 40), doneBy: {} };
+}
+const sortedItems = sc => [...(sc.items || [])].sort((a, b) => dayIndex(a.day) - dayIndex(b.day));
+const scheduleForStudent = (sc, student) => {
+  const items = sortedItems(sc).map(it => ({
+    id: it.id, day: it.day, content: it.content, type: it.type, time: it.time || '',
+    done: !!(it.doneBy && it.doneBy[student.id]),
+    doneAt: (it.doneBy && it.doneBy[student.id]) || null,
+  }));
+  const doneCount = items.filter(i => i.done).length;
+  return { id: sc.id, title: sc.title, mentoriaId: sc.mentoriaId, items,
+    doneCount, totalItems: items.length,
+    pct: items.length ? Math.round(100 * doneCount / items.length) : 0 };
+};
+const scheduleForMentor = sc => {
+  const eligible = db.students.filter(st => st.active !== false && scheduleEligible(sc, st));
+  const items = sortedItems(sc).map(it => {
+    const doneStudents = eligible.filter(st => it.doneBy && it.doneBy[st.id]);
+    const pending = eligible.filter(st => !(it.doneBy && it.doneBy[st.id]));
+    return { id: it.id, day: it.day, content: it.content, type: it.type, time: it.time || '',
+      doneCount: doneStudents.length, totalStudents: eligible.length,
+      pendingNames: pending.map(st => st.name) };
+  });
+  const studentProgress = eligible.map(st => {
+    const done = (sc.items || []).filter(it => it.doneBy && it.doneBy[st.id]).length;
+    const total = (sc.items || []).length;
+    return { id: st.id, name: st.name, done, total, pct: total ? Math.round(100 * done / total) : 0 };
+  }).sort((a, b) => a.pct - b.pct || a.name.localeCompare(b.name, 'pt-BR'));
+  return { id: sc.id, title: sc.title, mentoriaId: sc.mentoriaId, createdAt: sc.createdAt,
+    items, totalItems: items.length, totalStudents: eligible.length, studentProgress };
 };
 function scoreAttempt(student, exam, type, answers) {
   // answers: [{n, letter, confidence}] gabarito | [{questionId, letter, confidence}] plataforma
@@ -161,6 +208,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, {
         mentorias: db.mentorias, subjects: db.subjects,
         students: db.students.map(publicStudent), exams: db.exams, goals: db.goals.map(goalForMentor),
+        schedules: db.schedules.map(scheduleForMentor),
         attempts: db.attempts.map(a => ({ id: a.id, studentId: a.studentId, examTitle: a.examTitle, hits: a.hits, total: a.total, bySubject: a.bySubject, createdAt: a.createdAt })),
       });
     }
@@ -215,6 +263,62 @@ const server = http.createServer(async (req, res) => {
       if (db.goals.length === before) return send(res, 404, { error: 'Meta não encontrada.' });
       save(); return send(res, 200, { ok: true });
     }
+    if (p === '/api/mentor/schedules' && req.method === 'POST') {
+      if (!mentorOnly(req, res)) return;
+      const b = await readBody(req);
+      if (!b.title || !String(b.title).trim()) return send(res, 400, { error: 'Informe o título do cronograma.' });
+      const items = [];
+      for (const raw of (Array.isArray(b.items) ? b.items : [])) {
+        const it = cleanScheduleItem(raw);
+        if (!it) return send(res, 400, { error: 'Item inválido: informe dia da semana e conteúdo.' });
+        items.push(it);
+      }
+      const sc = { id: id(), title: String(b.title).trim(), mentoriaId: b.mentoriaId || null,
+        createdAt: new Date().toISOString(), items };
+      db.schedules.push(sc); save(); return send(res, 200, scheduleForMentor(sc));
+    }
+    const schedMatch = p.match(/^\/api\/mentor\/schedules\/([a-f0-9]+)(?:\/(update|delete|items)(?:\/([a-f0-9]+)\/(update|delete))?)?$/);
+    if (schedMatch && (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE')) {
+      if (!mentorOnly(req, res)) return;
+      const sc = db.schedules.find(x => x.id === schedMatch[1]);
+      if (!sc) return send(res, 404, { error: 'Cronograma não encontrado.' });
+      const action = schedMatch[2], itemId = schedMatch[3], itemAction = schedMatch[4];
+      if (!action && req.method === 'DELETE' || action === 'delete') {
+        db.schedules = db.schedules.filter(x => x.id !== sc.id);
+        save(); return send(res, 200, { ok: true });
+      }
+      const b = await readBody(req);
+      if (action === 'update') {
+        if (b.title !== undefined) {
+          if (!String(b.title).trim()) return send(res, 400, { error: 'Informe o título do cronograma.' });
+          sc.title = String(b.title).trim();
+        }
+        if (b.mentoriaId !== undefined) sc.mentoriaId = b.mentoriaId || null;
+        save(); return send(res, 200, scheduleForMentor(sc));
+      }
+      if (action === 'items' && !itemId) {
+        const it = cleanScheduleItem(b);
+        if (!it) return send(res, 400, { error: 'Item inválido: informe dia da semana e conteúdo.' });
+        sc.items.push(it); save(); return send(res, 200, scheduleForMentor(sc));
+      }
+      if (action === 'items' && itemId) {
+        const it = sc.items.find(x => x.id === itemId);
+        if (!it) return send(res, 404, { error: 'Item não encontrado.' });
+        if (itemAction === 'delete') {
+          sc.items = sc.items.filter(x => x.id !== itemId);
+          save(); return send(res, 200, scheduleForMentor(sc));
+        }
+        // Editar/atualizar item preserva as marcações dos alunos.
+        const day = b.day !== undefined ? normDay(b.day) : it.day;
+        const content = b.content !== undefined ? String(b.content).trim() : it.content;
+        if (!day || !content) return send(res, 400, { error: 'Item inválido: informe dia da semana e conteúdo.' });
+        it.day = day; it.content = content;
+        if (b.type !== undefined) it.type = SCHEDULE_TYPES.includes(b.type) ? b.type : 'Outra';
+        if (b.time !== undefined) it.time = String(b.time || '').trim().slice(0, 40);
+        save(); return send(res, 200, scheduleForMentor(sc));
+      }
+      return send(res, 400, { error: 'Ação inválida.' });
+    }
     if (p === '/api/mentor/exams' && req.method === 'POST') {
       if (!mentorOnly(req, res)) return;
       const b = await readBody(req);
@@ -257,7 +361,9 @@ const server = http.createServer(async (req, res) => {
       const goals = db.goals.filter(g => goalEligible(g, st))
         .sort((a, b) => String(a.dueDate).localeCompare(String(b.dueDate)))
         .map(g => goalForStudent(g, st));
-      return send(res, 200, { name: st.name, mentoria: mentoria ? mentoria.name : '', exams, attempts, goals });
+      const schedules = db.schedules.filter(sc => scheduleEligible(sc, st))
+        .map(sc => scheduleForStudent(sc, st));
+      return send(res, 200, { name: st.name, mentoria: mentoria ? mentoria.name : '', exams, attempts, goals, schedules });
     }
     const goalToggleMatch = p.match(/^\/api\/student\/goals\/([a-f0-9]+)\/toggle$/);
     if (goalToggleMatch && req.method === 'POST') {
@@ -269,6 +375,19 @@ const server = http.createServer(async (req, res) => {
       g.doneBy = g.doneBy || {};
       if (b.done) g.doneBy[st.id] = new Date().toISOString(); else delete g.doneBy[st.id];
       save(); return send(res, 200, goalForStudent(g, st));
+    }
+    const schedToggleMatch = p.match(/^\/api\/student\/schedules\/([a-f0-9]+)\/items\/([a-f0-9]+)\/toggle$/);
+    if (schedToggleMatch && req.method === 'POST') {
+      const s = studentOnly(req, res); if (!s) return;
+      const st = db.students.find(x => x.id === s.studentId);
+      const sc = db.schedules.find(x => x.id === schedToggleMatch[1]);
+      if (!sc || !scheduleEligible(sc, st)) return send(res, 404, { error: 'Cronograma não encontrado.' });
+      const it = sc.items.find(x => x.id === schedToggleMatch[2]);
+      if (!it) return send(res, 404, { error: 'Item não encontrado.' });
+      const b = await readBody(req);
+      it.doneBy = it.doneBy || {};
+      if (b.done) it.doneBy[st.id] = new Date().toISOString(); else delete it.doneBy[st.id];
+      save(); return send(res, 200, scheduleForStudent(sc, st));
     }
     const submitMatch = p.match(/^\/api\/student\/exams\/([a-f0-9]+)\/submit$/);
     if (submitMatch && req.method === 'POST') {
