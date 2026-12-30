@@ -45,3 +45,13 @@ code{background:#fff7ed;border:1px dashed #f97316;padding:4px 10px;border-radius
 .hbar-fill{height:100%;background:#f97316;border-radius:999px;min-width:4px}
 .hbar-fill.weak{background:#17130f}
 @media (max-width:560px){.chart-track{height:120px}.chart-col{flex-basis:68px;min-width:68px}.chart-pct{font-size:15px}}
+
+/* Metas de lei seca e revisões */
+.goal{border:1px solid #e7ded2;border-left:6px solid #f97316;border-radius:14px;padding:14px;margin:12px 0;background:#fffdf9}
+.goal.done{border-left-color:#17130f;opacity:.85}
+.goal.overdue{border-color:#b91c1c;border-left-color:#b91c1c;background:#fef2f2}
+.goal p{margin:6px 0}
+.goal-badge{display:inline-block;background:#17130f;color:#fff;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:700}
+.goal-late{display:inline-block;background:#b91c1c;color:#fff;border-radius:999px;padding:3px 10px;font-size:12px;font-weight:800}
+.goal-late-text{color:#b91c1c;font-weight:700}
+@media (max-width:560px){.goal{padding:12px}.goal button{width:100%}}

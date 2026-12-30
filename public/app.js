@@ -83,6 +83,37 @@ function subjectChart(attempts) {
 }
 function performanceCharts(attempts) { return evolutionChart(attempts) + subjectChart(attempts); }
 
+/* ---------------- METAS: LEI SECA E REVISÕES ---------------- */
+const fmtDate = d => d ? new Date(d + 'T12:00:00').toLocaleDateString('pt-BR') : 'sem prazo';
+function goalsCardStudent(goals) {
+  const list = goals || [];
+  const done = list.filter(g => g.done).length;
+  const overdue = list.filter(g => g.overdue);
+  const pending = list.filter(g => !g.done);
+  const pct = list.length ? Math.round(100 * done / list.length) : 0;
+  return `<div class="card"><h2>Metas da semana — lei seca e revisões</h2>
+    ${list.length ? `<p><b>${done}/${list.length}</b> meta(s) cumprida(s) · <b>${pct}%</b>${overdue.length ? ` · <span class="goal-late-text">${overdue.length} atrasada(s)</span>` : ''}</p>
+    <div class="hbar-track"><div class="hbar-fill" style="width:${Math.max(pct, 2)}%"></div></div>
+    ${pending.length ? `<p class="muted">Falta cumprir: ${pending.map(g => esc(g.title)).join(' · ')}</p>` : '<p class="ok">Todas as metas cumpridas. Constância, guerreiro!</p>'}
+    ${list.map(g => `<div class="goal${g.overdue ? ' overdue' : ''}${g.done ? ' done' : ''}">
+      <p><span class="goal-badge">${esc(g.type)}</span> <b>${esc(g.title)}</b>${g.overdue ? ' <span class="goal-late">ATRASADA</span>' : ''}${g.done ? ' <span class="ok">✓ cumprida</span>' : ''}</p>
+      ${g.description ? `<p>${esc(g.description)}</p>` : ''}
+      <p class="muted">Prazo: ${fmtDate(g.dueDate)}</p>
+      <button class="${g.done ? 'ghost' : ''}" onclick="toggleGoal('${g.id}', ${g.done ? 'false' : 'true'})">${g.done ? 'Desmarcar' : 'Marcar cumprida'}</button>
+    </div>`).join('')}` : '<p class="muted">Nenhuma meta lançada ainda. O mentor lança as metas de lei seca e revisões da semana aqui.</p>'}
+  </div>`;
+}
+window.toggleGoal = async (goalId, done) => {
+  try { await post(`/api/student/goals/${goalId}/toggle`, { done }); student(); }
+  catch (e) { alert(e.message); }
+};
+function studentGoalSummary(goals, student) {
+  const mine = (goals || []).filter(g => !g.mentoriaId || g.mentoriaId === student.mentoriaId);
+  const done = mine.filter(g => g.doneBy && g.doneBy[student.id]).length;
+  const late = mine.filter(g => g.overdue && !(g.doneBy && g.doneBy[student.id])).length;
+  return { total: mine.length, done, late, pct: mine.length ? Math.round(100 * done / mine.length) : null };
+}
+
 function headerWho(text) {
   who.innerHTML = `<span>${esc(text)}</span> <button class="ghost" id="out">Sair</button>`;
   document.getElementById('out').onclick = async () => { await post('/api/logout'); boot(); };
@@ -99,6 +130,7 @@ async function student() {
       <p>${st.attempts.length} simulado(s) entregue(s) · aproveitamento médio <b>${avg}%</b></p>
       ${performanceCharts(st.attempts)}
       ${byDate(st.attempts).map(a => `<p>${esc(a.examTitle)} — <b>${a.hits}/${a.total}</b> (${pctOf(a.hits, a.total)}% · ${new Date(a.createdAt).toLocaleDateString('pt-BR')})</p>`).join('') || '<p class="muted">Nenhum simulado entregue ainda.</p>'}</div>
+    ${goalsCardStudent(st.goals)}
     <h2>Simulados da mentoria</h2>
     <p class="muted">Responda no tempo da banca, sem pausar, marcando certeza, dúvida ou chute. O gabarito comentado aparece depois da entrega.</p>
     ${st.exams.map(e => `<div class="card"><h3>${esc(e.title)}</h3>
@@ -183,7 +215,7 @@ async function mentor() {
     <button id="addMentoria">Criar mentoria</button></div>
 
   <div class="card"><h2>Alunos</h2>
-    ${st.students.map(s => { const mine = st.attempts.filter(a => a.studentId === s.id); const avg = mine.length ? pctOf(mine.reduce((x, a) => x + a.hits, 0), mine.reduce((x, a) => x + a.total, 0)) : null; return `<div style="border-bottom:1px solid #f0e8dc;padding:10px 0"><p><b>${esc(s.name)}</b> · ${esc((st.mentorias.find(m => m.id === s.mentoriaId) || {}).name || '')} ${s.active ? '' : '(acesso revogado)'}${avg === null ? '' : ` · média <b>${avg}%</b> em ${mine.length} entrega(s)`}
+    ${st.students.map(s => { const mine = st.attempts.filter(a => a.studentId === s.id); const avg = mine.length ? pctOf(mine.reduce((x, a) => x + a.hits, 0), mine.reduce((x, a) => x + a.total, 0)) : null; return `<div style="border-bottom:1px solid #f0e8dc;padding:10px 0"><p><b>${esc(s.name)}</b> · ${esc((st.mentorias.find(m => m.id === s.mentoriaId) || {}).name || '')} ${s.active ? '' : '(acesso revogado)'}${avg === null ? '' : ` · média <b>${avg}%</b> em ${mine.length} entrega(s)`}${(() => { const gs = studentGoalSummary(st.goals, s); return gs.total ? ` · metas <b>${gs.pct}%</b> (${gs.done}/${gs.total})${gs.late ? ` · <span class="goal-late-text">${gs.late} atrasada(s)</span>` : ''}` : ''; })()}
       <button class="ghost" onclick="newCode('${s.id}')">Novo código</button>
       <button class="ghost" onclick="revoke('${s.id}')">Revogar</button></p>
       <details><summary>Desempenho em gráfico</summary>${mine.length ? performanceCharts(mine) : '<p class="muted">Nenhum simulado entregue ainda.</p>'}</details></div>`; }).join('') || '<p class="muted">Nenhum aluno ainda.</p>'}
@@ -191,6 +223,22 @@ async function mentor() {
     <label>Nome do aluno</label><input id="sName">
     <label>Mentoria</label><select id="sMentoria">${mentOpts}</select>
     <button id="addStudent">Cadastrar aluno e gerar código</button></div>
+
+  <div class="card"><h2>Metas da semana — lei seca e revisões</h2>
+    ${(st.goals || []).map(g => `<div class="goal${g.overdue && g.pendingNames.length ? ' overdue' : ''}">
+      <p><span class="goal-badge">${esc(g.type)}</span> <b>${esc(g.title)}</b>
+      <span class="muted">${esc(g.mentoriaId ? ((st.mentorias.find(m => m.id === g.mentoriaId) || {}).name || '') : 'Todas as mentorias')} · prazo ${fmtDate(g.dueDate)}</span></p>
+      ${g.description ? `<p>${esc(g.description)}</p>` : ''}
+      <p>Cumpriram: <b>${g.doneCount}/${g.totalStudents}</b>${g.totalStudents ? ` (${Math.round(100 * g.doneCount / g.totalStudents)}%)` : ''}
+      ${g.overdueNames.length ? `<br><span class="goal-late-text">Atrasados, cobrar:</span> ${g.overdueNames.map(esc).join(', ')}` : (g.pendingNames.length ? `<br><span class="muted">Ainda faltam:</span> ${g.pendingNames.map(esc).join(', ')}` : (g.totalStudents ? '<br><span class="ok">Todos cumpriram.</span>' : ''))}</p>
+      <button class="ghost" onclick="deleteGoal('${g.id}')">Excluir meta</button>
+    </div>`).join('') || '<p class="muted">Nenhuma meta lançada ainda.</p>'}
+    <label>Título da meta</label><input id="gTitle" placeholder="Lei seca da semana">
+    <label>Tipo</label><select id="gType"><option>Lei seca</option><option>Revisão 24h</option><option>Revisão 7d</option><option>Revisão 30d</option><option>Outra</option></select>
+    <label>Mentoria</label><select id="gMentoria"><option value="">Todas</option>${mentOpts}</select>
+    <label>Descrição / artigos</label><textarea id="gDesc" rows="2" placeholder="Ex.: arts. 5º e 144 da CF/88, leitura diária com bizu"></textarea>
+    <label>Prazo</label><input id="gDue" type="date">
+    <button id="addGoal">Lançar meta</button></div>
 
   <div class="card"><h2>Disciplinas</h2>
     <p>${st.subjects.map(s => esc(s.name)).join(' · ') || '<span class="muted">Nenhuma ainda.</span>'}</p>
@@ -231,7 +279,13 @@ async function mentor() {
     await post('/api/mentor/exams', { title: v('eTitle'), mentoriaId: v('eMentoria') || null, totalQuestions: v('eTotal'), alternatives: v('eAlt'), minutes: v('eMin') });
     mentor();
   };
+  document.getElementById('addGoal').onclick = async () => {
+    if (!v('gTitle')) return alert('Informe o título da meta.');
+    await post('/api/mentor/goals', { title: v('gTitle'), type: v('gType'), mentoriaId: v('gMentoria') || null, description: v('gDesc'), dueDate: v('gDue') });
+    mentor();
+  };
 }
+window.deleteGoal = async id => { if (confirm('Excluir esta meta para todos os alunos?')) { await post(`/api/mentor/goals/${id}/delete`); mentor(); } };
 window.newCode = async id => { const r = await post(`/api/mentor/students/${id}/new-code`); alert('Novo código (entregue ao aluno): ' + r.code); };
 window.revoke = async id => { if (confirm('Revogar o acesso deste aluno?')) { await post(`/api/mentor/students/${id}/revoke`); mentor(); } };
 window.saveKey = async examId => {
