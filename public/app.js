@@ -1,0 +1,203 @@
+const app = document.getElementById('app');
+const who = document.getElementById('who');
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+async function api(path, opts = {}) {
+  const r = await fetch(path, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || 'Erro inesperado.');
+  return d;
+}
+const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body || {}) });
+
+async function boot() {
+  const me = await api('/api/me');
+  if (me.role === 'mentor') return mentor();
+  if (me.role === 'student') return student();
+  who.innerHTML = '';
+  app.innerHTML = `
+    <div class="card"><h2>Acesso do aluno</h2>
+      <p class="muted">Entre só com o seu código de acesso. Sem instalar nada.</p>
+      <label>Código de acesso</label><input id="code" placeholder="LJ-XXXXXXXX" autocomplete="off">
+      <button id="loginStudent">Entrar</button><p class="err" id="e1"></p></div>
+    <div class="card"><h2>Área do mentor</h2>
+      <label>Senha do mentor</label><input id="pwd" type="password">
+      <button class="dark" id="loginMentor">Entrar como mentor</button><p class="err" id="e2"></p></div>`;
+  document.getElementById('loginStudent').onclick = async () => {
+    try { await post('/api/student/login', { code: document.getElementById('code').value.trim() }); boot(); }
+    catch (e) { document.getElementById('e1').textContent = e.message; }
+  };
+  document.getElementById('loginMentor').onclick = async () => {
+    try { await post('/api/mentor/login', { password: document.getElementById('pwd').value }); boot(); }
+    catch (e) { document.getElementById('e2').textContent = e.message; }
+  };
+}
+function headerWho(text) {
+  who.innerHTML = `<span>${esc(text)}</span> <button class="ghost" id="out">Sair</button>`;
+  document.getElementById('out').onclick = async () => { await post('/api/logout'); boot(); };
+}
+
+/* ---------------- ALUNO ---------------- */
+async function student() {
+  const st = await api('/api/student/state');
+  headerWho(`Olá, ${st.name}${st.mentoria ? ' · ' + st.mentoria : ''}`);
+  const avg = st.attempts.length ? Math.round(100 * st.attempts.reduce((a, x) => a + x.hits, 0) / st.attempts.reduce((a, x) => a + x.total, 0)) : 0;
+  const errors = st.attempts.flatMap(a => a.items.filter(i => !i.hit || i.confidence !== 'certeza').map(i => ({ ...i, exam: a.examTitle })));
+  app.innerHTML = `
+    <div class="card"><h2>Meu desempenho</h2>
+      <p>${st.attempts.length} simulado(s) entregue(s) · aproveitamento médio <b>${avg}%</b></p>
+      ${st.attempts.map(a => `<p>${esc(a.examTitle)} — <b>${a.hits}/${a.total}</b> (${new Date(a.createdAt).toLocaleDateString('pt-BR')})</p>`).join('') || '<p class="muted">Nenhum simulado entregue ainda.</p>'}</div>
+    <h2>Simulados da mentoria</h2>
+    <p class="muted">Responda no tempo da banca, sem pausar, marcando certeza, dúvida ou chute. O gabarito comentado aparece depois da entrega.</p>
+    ${st.exams.map(e => `<div class="card"><h3>${esc(e.title)}</h3>
+      <p class="muted">${e.totalQuestions} questão(ões) · tempo ${e.minutes}min</p>
+      ${(e.materials || []).map(m => `<p>📄 <a href="/api/materials/${m.id}">${esc(m.kind)} — ${esc(m.name)}</a></p>`).join('')}
+      <div class="row">
+        <button ${e.keyReleased ? '' : 'disabled style="opacity:.45"'} onclick="markKey('${e.id}')">Marcar gabarito</button>
+        ${e.questions.length ? `<button class="ghost" onclick="answerOnline('${e.id}')">Responder na plataforma</button>` : ''}
+      </div>
+      ${e.keyReleased ? '' : '<p class="muted">O gabarito para marcação ainda não foi liberado pelo mentor.</p>'}
+    </div>`).join('') || '<div class="card">Nenhum simulado liberado ainda.</div>'}
+    <div class="card"><h2>Caderno de erros</h2>
+      ${errors.length ? `<table><tr><th>Simulado</th><th>Questão</th><th>Matéria</th><th>Sua letra</th><th>Correta</th><th>Marcação</th></tr>
+      ${errors.map(i => `<tr><td>${esc(i.exam)}</td><td>${i.n}</td><td>${esc(i.subject)}</td><td>${esc(i.letter || '—')}</td><td>${esc(i.correct)}</td><td>${esc(i.confidence)}</td></tr>`).join('')}</table>`
+      : '<p class="muted">Nada aqui ainda. Erro, dúvida e chute caem neste caderno para revisão.</p>'}</div>`;
+  window._exams = st.exams;
+}
+function markGrid(total, letters, onSubmit, labels) {
+  const answers = Array.from({ length: total }, (_, i) => ({ n: i + 1, letter: '', confidence: 'certeza' }));
+  app.innerHTML = `<div class="card"><h2>${labels.title}</h2><p class="muted">${labels.help}</p>
+    ${answers.map((a, i) => `<div class="qrow"><b>Q${a.n}</b>
+      ${letters.split('').map(L => `<button class="letter" data-i="${i}" data-l="${L}">${L}</button>`).join('')}
+      ${['certeza', 'duvida', 'chute'].map(c => `<button class="conf ${c === 'certeza' ? 'on' : ''}" data-i="${i}" data-c="${c}">${c === 'duvida' ? 'dúvida' : c}</button>`).join('')}
+    </div>`).join('')}
+    <p style="margin-top:16px"><button id="send">Entregar e corrigir</button> <button class="ghost" onclick="boot()">Voltar</button></p>
+    <div id="result"></div></div>`;
+  app.querySelectorAll('.letter').forEach(b => b.onclick = () => {
+    answers[b.dataset.i].letter = b.dataset.l;
+    app.querySelectorAll(`.letter[data-i="${b.dataset.i}"]`).forEach(x => x.classList.toggle('on', x === b));
+  });
+  app.querySelectorAll('.conf').forEach(b => b.onclick = () => {
+    answers[b.dataset.i].confidence = b.dataset.c;
+    app.querySelectorAll(`.conf[data-i="${b.dataset.i}"]`).forEach(x => x.classList.toggle('on', x === b));
+  });
+  document.getElementById('send').onclick = () => onSubmit(answers);
+}
+function showResult(a) {
+  document.getElementById('result').innerHTML = `<h3>Resultado: ${a.hits}/${a.total}</h3>
+    <table><tr><th>Matéria</th><th>Acertos</th></tr>
+    ${Object.entries(a.bySubject).map(([s, v]) => `<tr><td>${esc(s)}</td><td>${v.hits}/${v.total}</td></tr>`).join('')}</table>
+    <p class="muted">Erro, dúvida e chute foram para o seu caderno de erros.</p>
+    <button onclick="boot()">Voltar aos simulados</button>`;
+}
+window.markKey = examId => {
+  const e = window._exams.find(x => x.id === examId);
+  markGrid(e.totalQuestions, e.alternatives, async answers => {
+    try { showResult(await post(`/api/student/exams/${examId}/submit`, { type: 'gabarito', answers })); }
+    catch (err) { alert(err.message); }
+  }, { title: 'Marcar gabarito — ' + e.title, help: 'Marque a letra de cada questão e se foi certeza, dúvida ou chute. Essa marcação é obrigatória para medir seu desempenho.' });
+};
+window.answerOnline = examId => {
+  const e = window._exams.find(x => x.id === examId);
+  const answers = e.questions.map(q => ({ questionId: q.id, letter: '', confidence: 'certeza' }));
+  app.innerHTML = `<div class="card"><h2>${esc(e.title)}</h2>
+    ${e.questions.map((q, i) => `<div style="border-bottom:1px solid #f0e8dc;padding:14px 0"><p><b>Q${i + 1}</b> · ${esc(q.subject)}</p><p>${esc(q.statement)}</p>
+      ${q.options.map((o, j) => `<p><button class="letter" data-i="${i}" data-l="${'ABCDE'[j]}">${'ABCDE'[j]}</button> ${esc(o)}</p>`).join('')}
+      ${['certeza', 'duvida', 'chute'].map(c => `<button class="conf ${c === 'certeza' ? 'on' : ''}" data-i="${i}" data-c="${c}">${c === 'duvida' ? 'dúvida' : c}</button>`).join(' ')}
+    </div>`).join('')}
+    <p style="margin-top:16px"><button id="send">Entregar e corrigir</button> <button class="ghost" onclick="boot()">Voltar</button></p><div id="result"></div></div>`;
+  app.querySelectorAll('.letter').forEach(b => b.onclick = () => { answers[b.dataset.i].letter = b.dataset.l; app.querySelectorAll(`.letter[data-i="${b.dataset.i}"]`).forEach(x => x.classList.toggle('on', x === b)); });
+  app.querySelectorAll('.conf').forEach(b => b.onclick = () => { answers[b.dataset.i].confidence = b.dataset.c; app.querySelectorAll(`.conf[data-i="${b.dataset.i}"]`).forEach(x => x.classList.toggle('on', x === b)); });
+  document.getElementById('send').onclick = async () => {
+    try { showResult(await post(`/api/student/exams/${examId}/submit`, { type: 'plataforma', answers })); }
+    catch (err) { alert(err.message); }
+  };
+};
+
+/* ---------------- MENTOR ---------------- */
+async function mentor() {
+  const st = await api('/api/mentor/state');
+  headerWho('Área do mentor');
+  const mentOpts = st.mentorias.map(m => `<option value="${m.id}">${esc(m.name)}</option>`).join('');
+  app.innerHTML = `
+  <div class="card"><h2>Painel</h2><p>${st.students.length} aluno(s) · ${st.exams.length} simulado(s) · ${st.attempts.length} entrega(s)</p>
+    ${st.attempts.slice(-8).reverse().map(a => { const s = st.students.find(x => x.id === a.studentId); return `<p>${esc(s ? s.name : 'Aluno')} — ${esc(a.examTitle)}: <b>${a.hits}/${a.total}</b></p>`; }).join('')}</div>
+
+  <div class="card"><h2>Mentorias por concurso</h2>
+    ${st.mentorias.map(m => `<p><b>${esc(m.name)}</b> · ${esc(m.banca)} · prova ${esc(m.examDate)}</p>`).join('')}
+    <label>Nome da nova mentoria</label><input id="mName" placeholder="Mentoria PPPE">
+    <label>Banca</label><input id="mBanca"><label>Data da prova</label><input id="mDate" type="date">
+    <button id="addMentoria">Criar mentoria</button></div>
+
+  <div class="card"><h2>Alunos</h2>
+    ${st.students.map(s => `<p><b>${esc(s.name)}</b> · ${esc((st.mentorias.find(m => m.id === s.mentoriaId) || {}).name || '')} ${s.active ? '' : '(acesso revogado)'}
+      <button class="ghost" onclick="newCode('${s.id}')">Novo código</button>
+      <button class="ghost" onclick="revoke('${s.id}')">Revogar</button></p>`).join('') || '<p class="muted">Nenhum aluno ainda.</p>'}
+    <div id="codeOut"></div>
+    <label>Nome do aluno</label><input id="sName">
+    <label>Mentoria</label><select id="sMentoria">${mentOpts}</select>
+    <button id="addStudent">Cadastrar aluno e gerar código</button></div>
+
+  <div class="card"><h2>Disciplinas</h2>
+    <p>${st.subjects.map(s => esc(s.name)).join(' · ') || '<span class="muted">Nenhuma ainda.</span>'}</p>
+    <label>Nova disciplina</label><input id="subName"><button id="addSubject">Adicionar</button></div>
+
+  <div class="card"><h2>Simulados</h2>
+    ${st.exams.map(e => `<div style="border-bottom:1px solid #f0e8dc;padding:12px 0"><b>${esc(e.title)}</b>
+      <span class="muted">${e.totalQuestions} questões · ${e.alternatives} · gabarito ${e.keyReleased ? 'liberado' : 'não liberado'} · ${(e.materials || []).length} material(is) · ${(e.questions || []).length} questão(ões) na plataforma</span>
+      <details><summary>Cadastrar gabarito oficial (uma vez)</summary>
+        <p class="muted">Uma linha por faixa: <code>1-15 Português: ABCDE...</code> ou letra por questão separada por espaço. Formato simples: cole as letras na ordem e informe as faixas.</p>
+        <label>Letras do gabarito na ordem (ex.: ABCDEABCDE...)</label><textarea id="key-${e.id}" rows="3"></textarea>
+        <label>Faixas de matéria (ex.: 1-15 Português; 16-60 Específicos)</label><input id="ranges-${e.id}">
+        <button onclick="saveKey('${e.id}')">Salvar e liberar gabarito</button></details>
+      <details><summary>Subir material em PDF</summary>
+        <label>Tipo</label><select id="kind-${e.id}"><option value="prova">Prova</option><option value="folha de respostas">Folha de respostas</option><option value="discursiva/redação">Discursiva/redação</option><option value="material">Material</option></select>
+        <input type="file" accept="application/pdf" id="file-${e.id}">
+        <button onclick="uploadMat('${e.id}')">Enviar PDF</button></details>
+      <details><summary>Questões na plataforma (JSON)</summary>
+        <p class="muted">[{"subject":"Português","statement":"...","options":["a","b","c","d","e"],"correct":"A","explanation":"..."}]</p>
+        <textarea id="qs-${e.id}" rows="4"></textarea>
+        <button onclick="saveQs('${e.id}')">Salvar questões</button></details>
+    </div>`).join('') || '<p class="muted">Nenhum simulado ainda.</p>'}
+    <label>Título do simulado</label><input id="eTitle" placeholder="Simulado diagnóstico">
+    <label>Mentoria</label><select id="eMentoria"><option value="">Todas</option>${mentOpts}</select>
+    <label>Total de questões</label><input id="eTotal" type="number" value="60">
+    <label>Alternativas</label><select id="eAlt"><option>ABCDE</option><option>ABCD</option></select>
+    <label>Tempo (minutos)</label><input id="eMin" type="number" value="240">
+    <button id="addExam">Criar simulado</button></div>`;
+  const v = id => document.getElementById(id).value.trim();
+  document.getElementById('addMentoria').onclick = async () => { await post('/api/mentor/mentorias', { name: v('mName'), banca: v('mBanca'), examDate: v('mDate') }); mentor(); };
+  document.getElementById('addStudent').onclick = async () => {
+    const r = await post('/api/mentor/students', { name: v('sName'), mentoriaId: v('sMentoria') });
+    document.getElementById('codeOut').innerHTML = `<p class="ok">Código de ${esc(r.student.name)} (mostrado uma única vez, entregue ao aluno): <code>${esc(r.code)}</code></p>`;
+    setTimeout(mentor, 60000);
+  };
+  document.getElementById('addSubject').onclick = async () => { await post('/api/mentor/subjects', { name: v('subName') }); mentor(); };
+  document.getElementById('addExam').onclick = async () => {
+    await post('/api/mentor/exams', { title: v('eTitle'), mentoriaId: v('eMentoria') || null, totalQuestions: v('eTotal'), alternatives: v('eAlt'), minutes: v('eMin') });
+    mentor();
+  };
+}
+window.newCode = async id => { const r = await post(`/api/mentor/students/${id}/new-code`); alert('Novo código (entregue ao aluno): ' + r.code); };
+window.revoke = async id => { if (confirm('Revogar o acesso deste aluno?')) { await post(`/api/mentor/students/${id}/revoke`); mentor(); } };
+window.saveKey = async examId => {
+  const letters = document.getElementById('key-' + examId).value.replace(/[^A-Ea-e]/g, '').toUpperCase().split('');
+  const ranges = document.getElementById('ranges-' + examId).value.split(';').map(s => s.trim()).filter(Boolean).map(s => {
+    const m = s.match(/(\d+)\s*-\s*(\d+)\s+(.+)/); return m ? { from: +m[1], to: +m[2], subject: m[3] } : null;
+  }).filter(Boolean);
+  const key = letters.map((correct, i) => ({ n: i + 1, correct, subject: (ranges.find(r => i + 1 >= r.from && i + 1 <= r.to) || {}).subject || 'Geral' }));
+  await post(`/api/mentor/exams/${examId}/key`, { key }); alert('Gabarito salvo e liberado para marcação.'); mentor();
+};
+window.uploadMat = async examId => {
+  const f = document.getElementById('file-' + examId).files[0];
+  if (!f) return alert('Escolha o PDF.');
+  const base64 = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result.split(',')[1]); r.readAsDataURL(f); });
+  await post(`/api/mentor/exams/${examId}/materials`, { kind: document.getElementById('kind-' + examId).value, name: f.name, base64 });
+  alert('PDF enviado. O aluno já pode baixar.'); mentor();
+};
+window.saveQs = async examId => {
+  try {
+    const questions = JSON.parse(document.getElementById('qs-' + examId).value);
+    await post(`/api/mentor/exams/${examId}/questions`, { questions }); alert('Questões salvas.'); mentor();
+  } catch (e) { alert('JSON inválido: ' + e.message); }
+};
+boot();
