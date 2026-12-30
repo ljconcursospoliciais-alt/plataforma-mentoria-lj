@@ -19,13 +19,16 @@ function seed() {
       { id: id(), name: 'Mentoria GCM Imperatriz', exam: 'GCM Imperatriz/MA', banca: 'FSADU', examDate: '2027-04-04' },
       { id: id(), name: 'Mentoria PPPE', exam: 'Polícia Penal de Pernambuco', banca: 'Cebraspe', examDate: '2027-03-21' },
     ],
-    students: [], subjects: [], exams: [], attempts: [],
+    students: [], subjects: [], exams: [], attempts: [], goals: [],
   };
 }
 function id() { return crypto.randomBytes(8).toString('hex'); }
 let db;
 try { db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8')); }
 catch { db = seed(); save(); }
+// Migração segura: dados antigos podem não ter campos novos.
+for (const k of ['mentorias','students','subjects','exams','attempts','goals']) if (!Array.isArray(db[k])) db[k] = [];
+for (const g of db.goals) if (!g.doneBy || typeof g.doneBy !== 'object') g.doneBy = {};
 function save() { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
 
 // --- Segurança: códigos de aluno com hash scrypt + salt ---
@@ -70,6 +73,24 @@ const examForStudent = e => ({
   // NUNCA enviar letra correta nem comentário antes da entrega:
   questions: (e.questions || []).map(q => ({ id: q.id, subject: q.subject, statement: q.statement, options: q.options })),
 });
+const GOAL_TYPES = ['Lei seca', 'Revisão 24h', 'Revisão 7d', 'Revisão 30d', 'Outra'];
+const todayStr = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Fortaleza' }).format(new Date());
+const goalEligible = (g, student) => !g.mentoriaId || g.mentoriaId === student.mentoriaId;
+const goalForStudent = (g, student) => ({
+  id: g.id, title: g.title, mentoriaId: g.mentoriaId, type: g.type,
+  description: g.description || '', dueDate: g.dueDate,
+  done: !!(g.doneBy && g.doneBy[student.id]),
+  doneAt: (g.doneBy && g.doneBy[student.id]) || null,
+  overdue: !(g.doneBy && g.doneBy[student.id]) && !!g.dueDate && g.dueDate < todayStr(),
+});
+const goalForMentor = g => {
+  const eligible = db.students.filter(st => st.active !== false && goalEligible(g, st));
+  const doneStudents = eligible.filter(st => g.doneBy && g.doneBy[st.id]);
+  const pending = eligible.filter(st => !(g.doneBy && g.doneBy[st.id]));
+  const overdue = !!g.dueDate && g.dueDate < todayStr();
+  return { ...g, doneCount: doneStudents.length, totalStudents: eligible.length,
+    pendingNames: pending.map(st => st.name), overdueNames: overdue ? pending.map(st => st.name) : [], overdue };
+};
 function scoreAttempt(student, exam, type, answers) {
   // answers: [{n, letter, confidence}] gabarito | [{questionId, letter, confidence}] plataforma
   let items = [];
@@ -139,7 +160,7 @@ const server = http.createServer(async (req, res) => {
       if (!mentorOnly(req, res)) return;
       return send(res, 200, {
         mentorias: db.mentorias, subjects: db.subjects,
-        students: db.students.map(publicStudent), exams: db.exams,
+        students: db.students.map(publicStudent), exams: db.exams, goals: db.goals.map(goalForMentor),
         attempts: db.attempts.map(a => ({ id: a.id, studentId: a.studentId, examTitle: a.examTitle, hits: a.hits, total: a.total, bySubject: a.bySubject, createdAt: a.createdAt })),
       });
     }
@@ -174,6 +195,25 @@ const server = http.createServer(async (req, res) => {
       const { salt, hash } = hashCode(code);
       st.codeSalt = salt; st.codeHash = hash; st.active = true; save();
       return send(res, 200, { code });
+    }
+    if (p === '/api/mentor/goals' && req.method === 'POST') {
+      if (!mentorOnly(req, res)) return;
+      const b = await readBody(req);
+      if (!b.title || !String(b.title).trim()) return send(res, 400, { error: 'Informe o título da meta.' });
+      if (b.dueDate && !/^\d{4}-\d{2}-\d{2}$/.test(b.dueDate)) return send(res, 400, { error: 'Prazo inválido.' });
+      const g = { id: id(), title: String(b.title).trim(), mentoriaId: b.mentoriaId || null,
+        type: GOAL_TYPES.includes(b.type) ? b.type : 'Outra',
+        description: String(b.description || '').trim(), dueDate: b.dueDate || '',
+        createdAt: new Date().toISOString(), doneBy: {} };
+      db.goals.push(g); save(); return send(res, 200, goalForMentor(g));
+    }
+    const goalDelMatch = p.match(/^\/api\/mentor\/goals\/([a-f0-9]+)(\/delete)?$/);
+    if (goalDelMatch && (req.method === 'DELETE' || (req.method === 'POST' && goalDelMatch[2]))) {
+      if (!mentorOnly(req, res)) return;
+      const before = db.goals.length;
+      db.goals = db.goals.filter(g => g.id !== goalDelMatch[1]);
+      if (db.goals.length === before) return send(res, 404, { error: 'Meta não encontrada.' });
+      save(); return send(res, 200, { ok: true });
     }
     if (p === '/api/mentor/exams' && req.method === 'POST') {
       if (!mentorOnly(req, res)) return;
@@ -214,7 +254,21 @@ const server = http.createServer(async (req, res) => {
       const exams = db.exams.filter(e => !e.mentoriaId || e.mentoriaId === st.mentoriaId).map(examForStudent);
       const attempts = db.attempts.filter(a => a.studentId === st.id);
       const mentoria = db.mentorias.find(m => m.id === st.mentoriaId);
-      return send(res, 200, { name: st.name, mentoria: mentoria ? mentoria.name : '', exams, attempts });
+      const goals = db.goals.filter(g => goalEligible(g, st))
+        .sort((a, b) => String(a.dueDate).localeCompare(String(b.dueDate)))
+        .map(g => goalForStudent(g, st));
+      return send(res, 200, { name: st.name, mentoria: mentoria ? mentoria.name : '', exams, attempts, goals });
+    }
+    const goalToggleMatch = p.match(/^\/api\/student\/goals\/([a-f0-9]+)\/toggle$/);
+    if (goalToggleMatch && req.method === 'POST') {
+      const s = studentOnly(req, res); if (!s) return;
+      const st = db.students.find(x => x.id === s.studentId);
+      const g = db.goals.find(x => x.id === goalToggleMatch[1]);
+      if (!g || !goalEligible(g, st)) return send(res, 404, { error: 'Meta não encontrada.' });
+      const b = await readBody(req);
+      g.doneBy = g.doneBy || {};
+      if (b.done) g.doneBy[st.id] = new Date().toISOString(); else delete g.doneBy[st.id];
+      save(); return send(res, 200, goalForStudent(g, st));
     }
     const submitMatch = p.match(/^\/api\/student\/exams\/([a-f0-9]+)\/submit$/);
     if (submitMatch && req.method === 'POST') {
