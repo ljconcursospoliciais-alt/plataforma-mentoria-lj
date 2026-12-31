@@ -280,6 +280,7 @@ async function student() {
       `${e.totalQuestions} questão(ões) · ${e.minutes}min${e.keyReleased ? '' : ' · gabarito não liberado'}`,
       `
       <p class="muted">${e.totalQuestions} questão(ões) · tempo ${e.minutes}min</p>
+      ${e.discursive ? `<div class="sched-item"><p><b>Prova discursiva</b> · até ${e.discursive.lines} linhas · ${e.discursive.points} pontos</p><p style="white-space:pre-line">${esc(e.discursive.prompt)}</p></div>` : ''}
       ${(e.materials || []).map(m => `<p>📄 <a href="/api/materials/${m.id}">${esc(m.kind)} — ${esc(m.name)}</a></p>`).join('')}
       <div class="row">
         <button ${e.keyReleased ? '' : 'disabled style="opacity:.45"'} onclick="markKey('${e.id}')">Marcar gabarito</button>
@@ -369,7 +370,7 @@ window.answerOnline = examId => {
   const e = window._exams.find(x => x.id === examId);
   const answers = e.questions.map(q => ({ questionId: q.id, letter: '', confidence: 'certeza' }));
   app.innerHTML = `<div class="card"><h2>${esc(e.title)}</h2>
-    ${e.questions.map((q, i) => `<div style="border-bottom:1px solid #f0e8dc;padding:14px 0"><p><b>Q${i + 1}</b> · ${esc(q.subject)}</p><p>${esc(q.statement)}</p>
+    ${e.questions.map((q, i) => `<div style="border-bottom:1px solid #f0e8dc;padding:14px 0"><p><b>Q${i + 1}</b> · ${esc(q.subject)}${q.level ? ` · nível ${esc(q.level)}` : ''}</p><p style="white-space:pre-line">${esc(q.statement)}</p>
       ${q.options.map((o, j) => `<p><button class="letter" data-i="${i}" data-l="${'ABCDE'[j]}">${'ABCDE'[j]}</button> ${esc(o)}</p>`).join('')}
       ${['certeza', 'duvida', 'chute'].map(c => `<button class="conf ${c === 'certeza' ? 'on' : ''}" data-i="${i}" data-c="${c}">${c === 'duvida' ? 'dúvida' : c}</button>`).join(' ')}
     </div>`).join('')}
@@ -552,6 +553,8 @@ async function mentor() {
     `${st.exams.map(e => accordion('mentor-simulado-' + e.id, esc(e.title),
       `${e.totalQuestions} questões · gabarito ${e.keyReleased ? 'liberado' : 'não liberado'}`,
       `<p class="muted">${e.totalQuestions} questões · ${e.alternatives} · gabarito ${e.keyReleased ? 'liberado' : 'não liberado'} · ${(e.materials || []).length} material(is) · ${(e.questions || []).length} questão(ões) na plataforma</p>
+      ${e.discursive ? `<details><summary>Discursiva: proposta e espelho de correção (só mentor)</summary><p style="white-space:pre-line">${esc(e.discursive.prompt)}</p><p style="white-space:pre-line">${esc(e.discursive.mirror || '')}</p></details>` : ''}
+      ${(e.materials || []).map(m => `<p>📄 <a href="/api/materials/${m.id}">${esc(m.kind)} — ${esc(m.name)}</a>${m.releaseAfterAttempt ? ' <span class="muted">(aluno baixa após a entrega)</span>' : ''}</p>`).join('')}
       <details><summary>Cadastrar gabarito oficial (uma vez)</summary>
         <p class="muted">Uma linha por faixa: <code>1-15 Português: ABCDE...</code> ou letra por questão separada por espaço. Formato simples: cole as letras na ordem e informe as faixas.</p>
         <label>Letras do gabarito na ordem (ex.: ABCDEABCDE...)</label><textarea id="key-${e.id}" rows="3"></textarea>
