@@ -92,10 +92,12 @@ function ensureSimuladoPppe01() {
 if (ensureSimuladoPppe01()) save();
 
 /* ---------------- Seed permanente: Semana Zero GCM Imperatriz ----------------
-   Cronograma diagnóstico de 09 a 15/01/2027 e metas da semana zero, na
-   mentoria GCM Imperatriz. Vive no código (semana-zero-gcm.js), sobrevive a
-   redeploy no Render gratuito. Idempotente: cria uma única vez, completa o
-   que faltar sem duplicar e sem apagar marcações dos alunos. */
+   Encontro online no sábado 09/01/2027, simulado diagnóstico no domingo
+   10/01/2027 e semana de análise do perfil, ficha e metas. Vive no código
+   (semana-zero-gcm.js), sobrevive a redeploy no Render gratuito. Idempotente:
+   cria uma única vez, atualiza o conteúdo dos itens e metas do seed sem
+   duplicar, remove itens e metas obsoletos de versões anteriores do seed e
+   preserva as marcações dos alunos. */
 const SEMANA_ZERO_GCM = require('./semana-zero-gcm');
 function ensureSemanaZeroGcm() {
   let gcm = db.mentorias.find(m => /gcm|imperatriz/i.test(`${m.name || ''} ${m.exam || ''}`));
@@ -105,7 +107,8 @@ function ensureSemanaZeroGcm() {
     db.mentorias.push(gcm); changed = true;
   }
   let sc = db.schedules.find(x => x.seedId === SEMANA_ZERO_GCM.seedId
-    || (x.mentoriaId === gcm.id && x.title === SEMANA_ZERO_GCM.title));
+    || x.id === '9902000000000001'
+    || (x.mentoriaId === gcm.id && /^Semana Zero/.test(x.title || '')));
   if (!sc) {
     sc = { id: '9902000000000001', seedId: SEMANA_ZERO_GCM.seedId, title: SEMANA_ZERO_GCM.title,
       mentoriaId: gcm.id, startDate: SEMANA_ZERO_GCM.startDate,
@@ -113,21 +116,47 @@ function ensureSemanaZeroGcm() {
       items: SEMANA_ZERO_GCM.items.map(it => ({ ...it, doneBy: {} })) };
     db.schedules.push(sc); changed = true;
   } else {
-    if (!sc.seedId) { sc.seedId = SEMANA_ZERO_GCM.seedId; changed = true; }
+    if (sc.seedId !== SEMANA_ZERO_GCM.seedId) { sc.seedId = SEMANA_ZERO_GCM.seedId; changed = true; }
+    if (sc.title !== SEMANA_ZERO_GCM.title) { sc.title = SEMANA_ZERO_GCM.title; changed = true; }
     if (sc.mentoriaId !== gcm.id) { sc.mentoriaId = gcm.id; changed = true; }
+    if (sc.startDate !== SEMANA_ZERO_GCM.startDate) { sc.startDate = SEMANA_ZERO_GCM.startDate; changed = true; }
     sc.items = sc.items || [];
+    const seedItemIds = new Set(SEMANA_ZERO_GCM.items.map(it => it.id));
+    const beforeItems = sc.items.length;
+    sc.items = sc.items.filter(x => seedItemIds.has(x.id));
+    if (sc.items.length !== beforeItems) changed = true;
     for (const it of SEMANA_ZERO_GCM.items) {
-      if (!sc.items.some(x => x.id === it.id)) { sc.items.push({ ...it, doneBy: {} }); changed = true; }
+      const cur = sc.items.find(x => x.id === it.id);
+      if (!cur) { sc.items.push({ ...it, doneBy: {} }); changed = true; }
+      else {
+        for (const k of ['day', 'date', 'type', 'time', 'content']) {
+          if (cur[k] !== it[k]) { cur[k] = it[k]; changed = true; }
+        }
+        if (!cur.doneBy) { cur.doneBy = {}; changed = true; }
+      }
     }
+    sc.items.sort((a, b) => SEMANA_ZERO_GCM.items.findIndex(i => i.id === a.id)
+      - SEMANA_ZERO_GCM.items.findIndex(i => i.id === b.id));
   }
+  const seedGoalIds = new Set(SEMANA_ZERO_GCM.goals.map(g => g.seedId));
+  const beforeGoals = db.goals.length;
+  db.goals = db.goals.filter(x => !(x.seedId && x.seedId.startsWith('semana-zero-gcm-')
+    && !seedGoalIds.has(x.seedId)));
+  if (db.goals.length !== beforeGoals) changed = true;
   for (const g of SEMANA_ZERO_GCM.goals) {
-    const exists = db.goals.some(x => x.seedId === g.seedId || x.id === g.id
-      || (x.mentoriaId === gcm.id && x.title === g.title && x.dueDate === g.dueDate));
-    if (!exists) {
+    const cur = db.goals.find(x => x.seedId === g.seedId || x.id === g.id);
+    if (!cur) {
       db.goals.push({ id: g.id, seedId: g.seedId, title: g.title, mentoriaId: gcm.id,
         type: g.type, description: g.description, dueDate: g.dueDate,
         createdAt: new Date().toISOString(), doneBy: {} });
       changed = true;
+    } else {
+      const fields = { seedId: g.seedId, title: g.title, mentoriaId: gcm.id,
+        type: g.type, description: g.description, dueDate: g.dueDate };
+      for (const [k, v] of Object.entries(fields)) {
+        if (cur[k] !== v) { cur[k] = v; changed = true; }
+      }
+      if (!cur.doneBy) { cur.doneBy = {}; changed = true; }
     }
   }
   return changed;
