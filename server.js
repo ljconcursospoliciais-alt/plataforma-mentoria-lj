@@ -41,6 +41,56 @@ for (const a of db.attempts) for (const it of (a.items || [])) {
 }
 function save() { fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2)); }
 
+/* ---------------- Seed permanente: Simulado PPPE 01 ----------------
+   Vive no código (simulado-pppe-01.js), então sobrevive a redeploy no
+   Render gratuito, que zera o disco. Idempotente: só cria se ainda não
+   existir na mentoria PPPE; nunca duplica nem apaga dados existentes. */
+const SIMULADO_PPPE_01 = require('./simulado-pppe-01');
+function ensureSimuladoPppe01() {
+  let pppe = db.mentorias.find(m => /pppe|polícia penal de pernambuco/i.test(`${m.name || ''} ${m.exam || ''}`));
+  if (!pppe) {
+    pppe = { id: id(), name: 'Mentoria PPPE', exam: 'Polícia Penal de Pernambuco', banca: 'Cebraspe', examDate: '2027-03-21' };
+    db.mentorias.push(pppe);
+  }
+  // PDFs versionados no repositório (materiais/), servidos com controle de
+  // acesso pela rota /api/materials/:id — não são arquivos públicos.
+  const seedMaterials = [
+    { id: '99010000000000a1', kind: 'prova', name: 'simulado-pppe-01-prova.pdf', repoFile: 'materiais/simulado-pppe-01-prova.pdf' },
+    { id: '99010000000000a2', kind: 'gabarito comentado', name: 'simulado-pppe-01-gabarito-comentado.pdf', repoFile: 'materiais/simulado-pppe-01-gabarito-comentado.pdf', releaseAfterAttempt: true },
+  ];
+  const existing = db.exams.find(e => e.seedId === SIMULADO_PPPE_01.seedId
+    || (e.mentoriaId === pppe.id && e.title === SIMULADO_PPPE_01.title));
+  if (existing) {
+    // Atualização sem duplicar: garante PDFs e discursiva em simulado já criado.
+    let changed = false;
+    existing.materials = existing.materials || [];
+    for (const m of seedMaterials) if (!existing.materials.some(x => x.id === m.id)) { existing.materials.push(m); changed = true; }
+    if (!existing.discursive) { existing.discursive = SIMULADO_PPPE_01.discursive; changed = true; }
+    if (!existing.seedId) { existing.seedId = SIMULADO_PPPE_01.seedId; changed = true; }
+    return changed;
+  }
+  const questions = SIMULADO_PPPE_01.questions.map(q => ({
+    id: `pppe01-q${String(q.n).padStart(2, '0')}`,
+    subject: q.subject, theme: q.theme, level: q.level,
+    statement: q.statement, options: q.options, correct: q.correct,
+    explanation: q.explanation, origin: 'Questão autoral LJ, padrão Cebraspe', originType: '',
+  }));
+  db.exams.push({
+    id: '9901000000000001', seedId: SIMULADO_PPPE_01.seedId,
+    title: SIMULADO_PPPE_01.title, mentoriaId: pppe.id,
+    totalQuestions: questions.length, alternatives: 'ABCDE',
+    minutes: SIMULADO_PPPE_01.minutes, materials: seedMaterials, questions,
+    // Gabarito para marcação (1 até a última), liberado desde o início:
+    key: questions.map((q, i) => ({ n: i + 1, correct: q.correct, subject: q.subject, theme: q.theme, explanation: q.explanation })),
+    keyReleased: true,
+    // Discursiva: proposta visível ao aluno; espelho só no estado do mentor.
+    discursive: SIMULADO_PPPE_01.discursive,
+    createdAt: new Date().toISOString(),
+  });
+  return true;
+}
+if (ensureSimuladoPppe01()) save();
+
 // --- Segurança: códigos de aluno com hash scrypt + salt ---
 function hashCode(code) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -77,12 +127,17 @@ const mentorOnly = (req, res) => { const s = sessionOf(req); if (!s || s.role !=
 const studentOnly = (req, res) => { const s = sessionOf(req); if (!s || s.role !== 'student') { send(res, 401, { error: 'Entre com seu código de acesso.' }); return null; } return s; };
 const publicStudent = s => ({ id: s.id, name: s.name, mentoriaId: s.mentoriaId, active: s.active !== false, hasCode: !!s.codeHash,
   profile: { hoursPerDay: (s.profile || {}).hoursPerDay || '', studyDays: (s.profile || {}).studyDays || '', subjectGoals: (s.profile || {}).subjectGoals || '' } });
-const examForStudent = e => ({
+const examForStudent = (e, student) => ({
   id: e.id, title: e.title, mentoriaId: e.mentoriaId, totalQuestions: e.totalQuestions,
   alternatives: e.alternatives, minutes: e.minutes, keyReleased: !!e.keyReleased,
-  materials: (e.materials || []).map(m => ({ id: m.id, kind: m.kind, name: m.name })),
+  // Gabarito comentado em PDF só aparece depois da primeira entrega do aluno:
+  materials: (e.materials || [])
+    .filter(m => !m.releaseAfterAttempt || (student && db.attempts.some(a => a.examId === e.id && a.studentId === student.id)))
+    .map(m => ({ id: m.id, kind: m.kind, name: m.name })),
+  // Discursiva: só a proposta ao aluno, NUNCA o espelho de correção:
+  discursive: e.discursive ? { prompt: e.discursive.prompt, lines: e.discursive.lines, points: e.discursive.points } : null,
   // NUNCA enviar letra correta nem comentário antes da entrega:
-  questions: (e.questions || []).map(q => ({ id: q.id, subject: q.subject, statement: q.statement, options: q.options })),
+  questions: (e.questions || []).map(q => ({ id: q.id, subject: q.subject, theme: q.theme || q.subject, level: q.level || '', statement: q.statement, options: q.options })),
 });
 const GOAL_TYPES = ['Lei seca', 'Revisão 24h', 'Revisão 7d', 'Revisão 30d', 'Outra'];
 const todayStr = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Fortaleza' }).format(new Date());
@@ -312,7 +367,7 @@ function scoreAttempt(student, exam, type, answers, kind = 'simulado') {
   if (type === 'gabarito') {
     items = (exam.key || []).map(k => {
       const a = answers.find(x => Number(x.n) === k.n) || {};
-      return { n: k.n, subject: k.subject || 'Geral', theme: k.theme || k.subject || 'Geral', correct: k.correct, letter: (a.letter || '').toUpperCase(), confidence: a.confidence || 'duvida', reason: ERROR_REASONS.includes(a.reason) ? a.reason : '' };
+      return { n: k.n, subject: k.subject || 'Geral', theme: k.theme || k.subject || 'Geral', correct: k.correct, explanation: k.explanation || '', letter: (a.letter || '').toUpperCase(), confidence: a.confidence || 'duvida', reason: ERROR_REASONS.includes(a.reason) ? a.reason : '' };
     });
   } else {
     items = (exam.questions || []).map((q, i) => {
@@ -620,7 +675,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/student/state' && req.method === 'GET') {
       const s = studentOnly(req, res); if (!s) return;
       const st = db.students.find(x => x.id === s.studentId);
-      const exams = db.exams.filter(e => !e.mentoriaId || e.mentoriaId === st.mentoriaId).map(examForStudent);
+      const exams = db.exams.filter(e => !e.mentoriaId || e.mentoriaId === st.mentoriaId).map(e => examForStudent(e, st));
       const attempts = db.attempts.filter(a => a.studentId === st.id);
       const mentoria = db.mentorias.find(m => m.id === st.mentoriaId);
       const goals = db.goals.filter(g => goalEligible(g, st))
@@ -717,10 +772,16 @@ const server = http.createServer(async (req, res) => {
         if (m) {
           if (s.role === 'student') {
             const st = db.students.find(x => x.id === s.studentId);
-            if (e.mentoriaId && e.mentoriaId !== st.mentoriaId) return send(res, 403, { error: 'Sem acesso.' });
+            if (!st || (e.mentoriaId && e.mentoriaId !== st.mentoriaId)) return send(res, 403, { error: 'Sem acesso a este material.' });
+            if (m.releaseAfterAttempt && !db.attempts.some(a => a.examId === e.id && a.studentId === st.id)) {
+              return send(res, 403, { error: 'Gabarito comentado liberado após a entrega do simulado.' });
+            }
           }
+          // Material do seed vive no repositório (materiais/); upload do mentor, em uploads/.
+          const filePath = m.repoFile && m.repoFile.startsWith('materiais/')
+            ? path.join(ROOT, m.repoFile) : path.join(UPLOADS, m.file);
           res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="${m.name}"` });
-          return res.end(fs.readFileSync(path.join(UPLOADS, m.file)));
+          return res.end(fs.readFileSync(filePath));
         }
       }
       return send(res, 404, { error: 'Material não encontrado.' });
