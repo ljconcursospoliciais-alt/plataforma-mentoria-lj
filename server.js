@@ -91,6 +91,49 @@ function ensureSimuladoPppe01() {
 }
 if (ensureSimuladoPppe01()) save();
 
+/* ---------------- Seed permanente: Semana Zero GCM Imperatriz ----------------
+   Cronograma diagnóstico de 09 a 15/01/2027 e metas da semana zero, na
+   mentoria GCM Imperatriz. Vive no código (semana-zero-gcm.js), sobrevive a
+   redeploy no Render gratuito. Idempotente: cria uma única vez, completa o
+   que faltar sem duplicar e sem apagar marcações dos alunos. */
+const SEMANA_ZERO_GCM = require('./semana-zero-gcm');
+function ensureSemanaZeroGcm() {
+  let gcm = db.mentorias.find(m => /gcm|imperatriz/i.test(`${m.name || ''} ${m.exam || ''}`));
+  let changed = false;
+  if (!gcm) {
+    gcm = { id: id(), name: 'Mentoria GCM Imperatriz', exam: 'GCM Imperatriz/MA', banca: 'FSADU', examDate: '2027-04-04' };
+    db.mentorias.push(gcm); changed = true;
+  }
+  let sc = db.schedules.find(x => x.seedId === SEMANA_ZERO_GCM.seedId
+    || (x.mentoriaId === gcm.id && x.title === SEMANA_ZERO_GCM.title));
+  if (!sc) {
+    sc = { id: '9902000000000001', seedId: SEMANA_ZERO_GCM.seedId, title: SEMANA_ZERO_GCM.title,
+      mentoriaId: gcm.id, startDate: SEMANA_ZERO_GCM.startDate,
+      createdAt: new Date().toISOString(),
+      items: SEMANA_ZERO_GCM.items.map(it => ({ ...it, doneBy: {} })) };
+    db.schedules.push(sc); changed = true;
+  } else {
+    if (!sc.seedId) { sc.seedId = SEMANA_ZERO_GCM.seedId; changed = true; }
+    if (sc.mentoriaId !== gcm.id) { sc.mentoriaId = gcm.id; changed = true; }
+    sc.items = sc.items || [];
+    for (const it of SEMANA_ZERO_GCM.items) {
+      if (!sc.items.some(x => x.id === it.id)) { sc.items.push({ ...it, doneBy: {} }); changed = true; }
+    }
+  }
+  for (const g of SEMANA_ZERO_GCM.goals) {
+    const exists = db.goals.some(x => x.seedId === g.seedId || x.id === g.id
+      || (x.mentoriaId === gcm.id && x.title === g.title && x.dueDate === g.dueDate));
+    if (!exists) {
+      db.goals.push({ id: g.id, seedId: g.seedId, title: g.title, mentoriaId: gcm.id,
+        type: g.type, description: g.description, dueDate: g.dueDate,
+        createdAt: new Date().toISOString(), doneBy: {} });
+      changed = true;
+    }
+  }
+  return changed;
+}
+if (ensureSemanaZeroGcm()) save();
+
 // --- Segurança: códigos de aluno com hash scrypt + salt ---
 function hashCode(code) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -288,6 +331,7 @@ function cleanScheduleItem(b) {
   const content = String((b && b.content) || '').trim();
   if (!day || !content) return null;
   return { id: id(), day, content,
+    ...(isDateStr(b.date) ? { date: b.date } : {}),
     type: normScheduleType(b.type) || 'Outra',
     time: String(b.time || '').trim().slice(0, 40), doneBy: {} };
 }
@@ -327,10 +371,13 @@ function parseScheduleText(text) {
   }
   return items;
 }
-const sortedItems = sc => [...(sc.items || [])].sort((a, b) => dayIndex(a.day) - dayIndex(b.day));
+// Itens com data (ex.: Semana Zero, que começa no sábado) ordenam pela data;
+// sem data, vale a ordem segunda a domingo.
+const sortedItems = sc => [...(sc.items || [])].sort((a, b) =>
+  String(a.date || '').localeCompare(String(b.date || '')) || dayIndex(a.day) - dayIndex(b.day));
 const scheduleForStudent = (sc, student) => {
   const items = sortedItems(sc).map(it => ({
-    id: it.id, day: it.day, content: it.content, type: it.type, time: it.time || '',
+    id: it.id, day: it.day, date: it.date || '', content: it.content, type: it.type, time: it.time || '',
     done: !!(it.doneBy && it.doneBy[student.id]),
     doneAt: (it.doneBy && it.doneBy[student.id]) || null,
   }));
@@ -344,7 +391,7 @@ const scheduleForMentor = sc => {
   const items = sortedItems(sc).map(it => {
     const doneStudents = eligible.filter(st => it.doneBy && it.doneBy[st.id]);
     const pending = eligible.filter(st => !(it.doneBy && it.doneBy[st.id]));
-    return { id: it.id, day: it.day, content: it.content, type: it.type, time: it.time || '',
+    return { id: it.id, day: it.day, date: it.date || '', content: it.content, type: it.type, time: it.time || '',
       doneCount: doneStudents.length, totalStudents: eligible.length,
       pendingNames: pending.map(st => st.name) };
   });
