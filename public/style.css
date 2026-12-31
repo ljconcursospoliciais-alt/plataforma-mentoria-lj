@@ -74,10 +74,10 @@ code{background:#fff7ed;border:1px dashed #f97316;padding:4px 10px;border-radius
 
 /* Menus suspensos (acordeão) */
 details.acc{padding:0;overflow:hidden}
-details.acc>summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:10px;padding:18px;min-height:56px;-webkit-tap-highlight-color:transparent}
+details.acc>summary{list-style:none;cursor:pointer;display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;padding:18px;min-height:56px;-webkit-tap-highlight-color:transparent}
 details.acc>summary::-webkit-details-marker{display:none}
-.acc-title{font-size:20px;font-weight:800;flex:1;overflow-wrap:anywhere}
-.acc-sum{color:#78716c;font-size:14px;font-weight:600;text-align:right}
+.acc-title{font-size:20px;font-weight:800;flex:1 1 220px;min-width:min(220px,60%);overflow-wrap:break-word;word-break:normal}
+.acc-sum{color:#78716c;font-size:14px;font-weight:600;text-align:right;flex:0 1 auto;max-width:100%;overflow-wrap:break-word}
 .acc-arrow{color:#f97316;font-size:22px;font-weight:800;transition:transform .2s;flex:none}
 details.acc[open]>summary .acc-arrow{transform:rotate(180deg)}
 details.acc[open]>summary{border-bottom:2px solid #f97316}
@@ -86,7 +86,7 @@ details.acc-sub{background:#fffdf9;border:1px solid #e7ded2;border-left:6px soli
 details.acc-sub>summary{padding:14px}
 details.acc-sub .acc-title{font-size:16px}
 details.acc-sub .acc-body{padding:4px 14px 14px}
-@media (max-width:560px){details.acc>summary{padding:16px 14px}.acc-body{padding:4px 14px 16px}.acc-title{font-size:18px}.acc-sum{font-size:13px}}
+@media (max-width:560px){details.acc>summary{padding:16px 14px;row-gap:2px}.acc-body{padding:4px 14px 16px}.acc-title{font-size:18px;flex:1 1 calc(100% - 42px);min-width:0;order:1}.acc-arrow{order:2}.acc-sum{font-size:13px;order:3;flex:1 1 100%;text-align:left}details.acc-sub>summary{padding:14px}details.acc-sub .acc-title{font-size:16px}}
 
 /* Ficha, constância, treino diário e caderno de erros */
 .check-line{display:flex;gap:10px;align-items:flex-start;font-weight:600;margin:10px 0 14px;cursor:pointer}
