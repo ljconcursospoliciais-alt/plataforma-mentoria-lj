@@ -112,7 +112,7 @@ function goalsCardStudent(goals) {
   const overdue = list.filter(g => g.overdue);
   const pending = list.filter(g => !g.done);
   const pct = list.length ? Math.round(100 * done / list.length) : 0;
-  return accordion('aluno-metas', 'Metas da semana — lei seca e revisões',
+  return accordion('aluno-metas', 'Metas e prazos',
     list.length ? `${done}/${list.length} cumprida(s) · ${pct}%${overdue.length ? ` · ${overdue.length} atrasada(s)` : ''}` : 'nenhuma meta',
     `${list.length ? `<p><b>${done}/${list.length}</b> meta(s) cumprida(s) · <b>${pct}%</b>${overdue.length ? ` · <span class="goal-late-text">${overdue.length} atrasada(s)</span>` : ''}</p>
     <div class="hbar-track"><div class="hbar-fill" style="width:${Math.max(pct, 2)}%"></div></div>
@@ -443,7 +443,7 @@ async function mentor() {
     <label>Meta de acertos por disciplina</label><textarea id="sGoals" rows="2" placeholder="Ex.: Português 12/15; Específicos 32/40"></textarea>
     <button id="addStudent">Cadastrar aluno e gerar código</button>`, false, true)}`)}
 
-  ${accordion('mentor-metas', 'Metas da semana — lei seca e revisões', `${(st.goals || []).length} meta(s)`,
+  ${accordion('mentor-metas', 'Metas e prazos', `${(st.goals || []).length} meta(s)`,
     `${(st.goals || []).map(g => `<div class="goal${g.overdue && g.pendingNames.length ? ' overdue' : ''}">
       <p><span class="goal-badge">${esc(g.type)}</span> <b>${esc(g.title)}</b>
       <span class="muted">${esc(g.mentoriaId ? ((st.mentorias.find(m => m.id === g.mentoriaId) || {}).name || '') : 'Todas as mentorias')} · prazo ${fmtDate(g.dueDate)}</span></p>
