@@ -140,6 +140,24 @@ const SCHED_DAYS = ['Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado',
 const SCHED_TYPES = ['Lei seca', 'Questões comentadas', 'Revisão', 'Simulado', 'Teoria', 'Outra'];
 const dayOpts = sel => SCHED_DAYS.map(d => `<option${d === sel ? ' selected' : ''}>${d}</option>`).join('');
 const typeOpts = sel => SCHED_TYPES.map(t => `<option${t === sel ? ' selected' : ''}>${t}</option>`).join('');
+// Agrupa itens na ordem recebida: por data quando houver (Semana Zero começa
+// no sábado), senão por dia da semana, segunda a domingo.
+function schedGroups(sc) {
+  const groups = [];
+  for (const i of (sc.items || [])) {
+    const key = i.date || i.day;
+    let g = groups.find(x => x.key === key);
+    if (!g) {
+      const label = i.date ? `${i.day}, ${i.date.slice(8, 10)}/${i.date.slice(5, 7)}/${i.date.slice(0, 4)}` : i.day;
+      g = { key, label, items: [] }; groups.push(g);
+    }
+    g.items.push(i);
+  }
+  if (!(sc.items || []).some(i => i.date)) {
+    groups.sort((a, b) => SCHED_DAYS.indexOf(a.key) - SCHED_DAYS.indexOf(b.key));
+  }
+  return groups;
+}
 function schedulesCardStudent(schedules) {
   const list = schedules || [];
   if (!list.length) return accordion('aluno-cronogramas', 'Cronograma semanal', 'nenhum cronograma',
@@ -150,10 +168,8 @@ function schedulesCardStudent(schedules) {
     `<p><b>${sc.doneCount}/${sc.totalItems}</b> item(ns) cumprido(s) · <b>${sc.pct}%</b> da semana</p>
     <div class="hbar-track"><div class="hbar-fill" style="width:${Math.max(sc.pct, 2)}%"></div></div>
     ${sc.totalItems && sc.doneCount === sc.totalItems ? '<p class="ok">Semana completa. Constância, guerreiro!</p>' : ''}
-    ${SCHED_DAYS.map(day => {
-      const items = sc.items.filter(i => i.day === day);
-      if (!items.length) return '';
-      return `<h3 class="sched-day">${day}</h3>${items.map(i => `<div class="sched-item${i.done ? ' done' : ''}">
+    ${schedGroups(sc).map(g => {
+      return `<h3 class="sched-day">${esc(g.label)}</h3>${g.items.map(i => `<div class="sched-item${i.done ? ' done' : ''}">
         <p><span class="goal-badge">${esc(i.type)}</span> <b>${esc(i.content)}</b>${i.time ? ` <span class="muted">· ${esc(i.time)}</span>` : ''}${i.done ? ' <span class="ok">✓ cumprido</span>' : ''}</p>
         <button class="${i.done ? 'ghost' : ''}" onclick="toggleSchedItem('${sc.id}','${i.id}',${i.done ? 'false' : 'true'})">${i.done ? 'Desmarcar' : 'Marcar cumprido'}</button>
       </div>`).join('')}`;
@@ -451,10 +467,8 @@ async function mentor() {
       `${sc.totalItems} item(ns) · ${sc.totalStudents} aluno(s)`,
       `<p class="muted">${esc(sc.mentoriaId ? ((st.mentorias.find(m => m.id === sc.mentoriaId) || {}).name || '') : 'Todas as mentorias')}</p>
       ${sc.studentProgress.length ? `<p class="muted">Por aluno: ${sc.studentProgress.map(p => `${esc(p.name)} <b>${p.pct}%</b> (${p.done}/${p.total})`).join(' · ')}</p>` : ''}
-      ${SCHED_DAYS.map(day => {
-        const items = sc.items.filter(i => i.day === day);
-        if (!items.length) return '';
-        return `<h3 class="sched-day">${day}</h3>${items.map(i => `<div class="sched-item">
+      ${schedGroups(sc).map(g => {
+        return `<h3 class="sched-day">${esc(g.label)}</h3>${g.items.map(i => `<div class="sched-item">
           <p><span class="goal-badge">${esc(i.type)}</span> <b>${esc(i.content)}</b>${i.time ? ` <span class="muted">· ${esc(i.time)}</span>` : ''}
           <br>Cumpriram: <b>${i.doneCount}/${i.totalStudents}</b>${i.pendingNames.length ? ` <span class="muted">· faltam: ${i.pendingNames.map(esc).join(', ')}</span>` : (i.totalStudents ? ' <span class="ok">· todos cumpriram</span>' : '')}</p>
           <details><summary>Editar item</summary>
